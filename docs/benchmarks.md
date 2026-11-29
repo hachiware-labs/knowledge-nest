@@ -87,3 +87,35 @@ node benches/retrieval.mjs benches/retrieval/hybrid.yaml candidate.yaml
 - **Ollama は `127.0.0.1` で指定する。** `http://localhost:11434` と書くと、この Windows マシンでは、検索のたびの埋め込みの要求に約2秒かかりました（検索 p50 は2073 ms）。`127.0.0.1` では20 ms で、値は同じです。
 
 `test` の分割は、手法を選び終えた後の確認に取っておきます。
+
+## JMTEB の検索タスク
+
+`tools/jmteb` は、JMTEB の検索タスクで、公開されているモデルと同じデータ・同じ採点の値を出します。タスク・データ・採点は [jmteb-rust](https://crates.io/crates/jmteb-rust) が持ち、この道具は `nest` の CLI で索引を作って検索します。上の自前のベンチマークと同じ設定ファイルを使います。 [使い方と、公平に比べるための決まり](../tools/jmteb/README.md)
+
+```sh
+npm run build
+cargo run --release --manifest-path tools/jmteb/Cargo.toml -- \
+  --config benches/retrieval/keyword.yaml --config benches/retrieval/hybrid.yaml \
+  NLPJournalTitleAbsRetrieval.V2 JaGovFaqsRetrieval
+```
+
+**最初の値。** 2026年11月29日、コミット `081b495` に `tools/jmteb` を足した状態で測りました。環境は上と同じ Windows マシンです。分割は test、`--top-k 100`、`--jobs 8` です。公開値は ruri-v3-310m（MTEB、元の重み）の nDCG@10 です。
+
+| タスク | 設定 | nDCG@10 | Recall@10 | MRR@10 | 公開値 | 構築 | 検索 p50 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `NLPJournalTitleAbsRetrieval.V2` | `keyword` | 0.964 | 0.990 | 0.955 | 0.978 | 0.5秒 | 125 ms |
+| `NLPJournalTitleAbsRetrieval.V2` | `hybrid` | 0.969 | 0.996 | 0.960 | 0.978 | 22秒 | 161 ms |
+| `JaGovFaqsRetrieval` | `keyword` | 0.611 | 0.762 | 0.563 | 0.773 | 9.7秒 | 217 ms |
+| `JaGovFaqsRetrieval` | `hybrid` | 0.690 | 0.879 | 0.627 | 0.773 | 410秒 | 424 ms |
+
+`keyword` を基準にした `hybrid` の nDCG@10 の差（同じ質問どうし）:
+
+| タスク | 差 | 95%区間 | 良くなった / 悪くなった質問 | 符号検定の p |
+| --- | --- | --- | --- | --- |
+| `NLPJournalTitleAbsRetrieval.V2` | +0.005 | +0.002 〜 +0.009 | 12 / 3 | 0.035 |
+| `JaGovFaqsRetrieval` | +0.078 | +0.070 〜 +0.086 | 506 / 103 | < 0.001 |
+
+- **キーワード検索は、文字2文字組の BM25 と同じ水準。** jmteb-rust の README の値（TitleAbs 0.966、JaGovFaqs 0.607）とほぼ同じです。
+- **ベクトル検索を足すと、JaGovFaqs で大きく上がる。** ただし `hybrid`（0.690）は、ruri-v3 のベクトル検索だけの値（jmteb-rust の Ollama の例で 0.766、公開値 0.773）より 0.08 ほど低い値です。キーワード検索との RRF の融合が、言い換えの多いこのタスクでは足を引っ張っている見込みがあります。ベクトル検索だけの設定で測って確かめます。
+- **JaGovFaqs の3問は、検索が受け付けない。** キーワード検索の上限（64語）を超える長い質問で、`INVALID_ARGUMENT` を返します。道具は何も見つからなかった質問として数えています（2,048問中3問なので、平均への影響は最大 0.0015）。
+- 検索の時間は、1回ごとに CLI を起動する時間を含みます。`hybrid` の構築の時間は、ほぼすべてが Ollama での埋め込みです。

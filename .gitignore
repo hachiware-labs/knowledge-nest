@@ -1,6 +1,8 @@
 /node_modules/
 /target/
 /tools/hannoy/target/
+/tools/jmteb/target/
+/tools/jmteb/results/
 /dist/
 /npm/
 /*.tgz
