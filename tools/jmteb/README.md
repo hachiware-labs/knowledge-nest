@@ -27,7 +27,8 @@ cargo run --release --manifest-path tools/jmteb/Cargo.toml -- \
 | --- | --- |
 | `<タスク>.json`・`summary.json` | JMTEB v2 と同じ形の結果（jmteb-rust の `JmtebFiles`） |
 | `KnowledgeNestfile.yaml` | 測った設定の写し |
-| `knowledge-nest.json` | `nest` の版、タスクごとの構築の時間と `build --json` の結果、検索の p50・p95 |
+| `knowledge-nest.json` | `nest` の版、タスクごとの構築の時間と `build --json` の結果、検索の p50・p95、受け付けなかった質問 |
+| `<タスク>.queries.jsonl` | 質問ごとの値（`ndcg_at_10` など）と上位10件の文書の ID。1行に1問 |
 
 | オプション | 既定 | 意味 |
 | --- | --- | --- |

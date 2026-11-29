@@ -123,6 +123,16 @@ fn run() -> Result<(), BoxError> {
             output.join("knowledge-nest.json"),
             serde_json::to_string_pretty(&report)? + "\n",
         )?;
+        // The scores and the first 10 documents of each query, to see which queries a change
+        // helped or hurt.
+        for task in &results.tasks {
+            let mut lines = String::new();
+            for query in &task.queries {
+                lines.push_str(&serde_json::to_string(query)?);
+                lines.push('\n');
+            }
+            fs::write(output.join(format!("{}.queries.jsonl", task.task)), lines)?;
+        }
         println!("\n## {name}\n");
         print!("{}", results.table());
         println!();

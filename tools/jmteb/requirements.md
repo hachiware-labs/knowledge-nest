@@ -66,7 +66,8 @@ knowledge-nest-jmteb --config <KnowledgeNestfile.yaml> [--config <file> ...] [--
 | --- | --- |
 | `<タスク>.json`・`summary.json` | jmteb-rust の `JmtebFiles`（JMTEB v2 と同じ形） |
 | `KnowledgeNestfile.yaml` | 測った設定の写し |
-| `knowledge-nest.json` | 設定のパス、`nest` の版、`--top-k`・`--jobs`、タスクごとの文書数・構築の時間・`build --json` の結果・検索の p50 と p95 |
+| `knowledge-nest.json` | 設定のパス、`nest` の版、`--top-k`・`--jobs`、タスクごとの文書数・構築の時間・`build --json` の結果・検索の p50 と p95・受け付けなかった質問の数と理由 |
+| `<タスク>.queries.jsonl` | 質問ごとの値と上位10件の文書の ID（jmteb-rust の `QueryResult`）。どの質問で良くなり、悪くなったかを調べるのに使う |
 
 ## 4 非機能要件
 

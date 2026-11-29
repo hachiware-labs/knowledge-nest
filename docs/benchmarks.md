@@ -56,6 +56,7 @@ node benches/retrieval.mjs benches/retrieval/hybrid.yaml candidate.yaml
 | `benches/retrieval/cases.jsonl` | 評価ケース106件。`dev` 78件、`test` 28件（5文書のケースすべて）。`eval-data export` の形 |
 | `benches/retrieval/keyword.yaml` | `nest init rag` の設定。キーワード検索だけ。チャンクは800文字、文脈の予算は4000文字 |
 | `benches/retrieval/hybrid.yaml` | キーワード検索とベクトル検索を `fusion.rrf` で融合する。ruri-v3 の接頭辞（`検索文書: `、`検索クエリ: `）を付ける |
+| `benches/retrieval/vector.yaml` | `hybrid.yaml` からキーワード検索と融合を除いた、ベクトル検索だけの設定（2026年11月29日に追加）|
 
 **評価ケースの作り方。** 文書ごとに3〜8件、種類がおよそ同じ数になるように作りました。`lexical` 17件、`paraphrase` 35件、`identifier` 28件、`variant` 26件です。`variant` は、同義語や表記ゆれへの対策（[retrieval-techniques.md](retrieval-techniques.md) の9）を測るためのものです。文書は「索引」「文脈」「フォルダ」「埋め込み」「ユーザー」と書き、質問は「インデックス」「コンテキスト」「ディレクトリ」「エンベディング」「ユーザ」のように別の書き方をします。
 
@@ -95,27 +96,37 @@ node benches/retrieval.mjs benches/retrieval/hybrid.yaml candidate.yaml
 ```sh
 npm run build
 cargo run --release --manifest-path tools/jmteb/Cargo.toml -- \
-  --config benches/retrieval/keyword.yaml --config benches/retrieval/hybrid.yaml \
+  --config benches/retrieval/vector.yaml --config benches/retrieval/hybrid.yaml \
+  --config benches/retrieval/keyword.yaml \
   NLPJournalTitleAbsRetrieval.V2 JaGovFaqsRetrieval
 ```
 
-**最初の値。** 2026年11月29日、コミット `081b495` に `tools/jmteb` を足した状態で測りました。環境は上と同じ Windows マシンです。分割は test、`--top-k 100`、`--jobs 8` です。公開値は ruri-v3-310m（MTEB、元の重み）の nDCG@10 です。
+`benches/retrieval/vector.yaml` は、`hybrid.yaml` からキーワード検索と融合を除いた、ruri-v3 のベクトル検索だけの設定です。
+
+**最初の値。** 2026年11月29日、コミット `247407e` に `vector.yaml` を足した状態で測りました。環境は上と同じ Windows マシンです。分割は test、`--top-k 100`、`--jobs 8` です。公開値は ruri-v3-310m（MTEB、元の重み）の nDCG@10 です。
 
 | タスク | 設定 | nDCG@10 | Recall@10 | MRR@10 | 公開値 | 構築 | 検索 p50 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `NLPJournalTitleAbsRetrieval.V2` | `keyword` | 0.964 | 0.990 | 0.955 | 0.978 | 0.5秒 | 125 ms |
-| `NLPJournalTitleAbsRetrieval.V2` | `hybrid` | 0.969 | 0.996 | 0.960 | 0.978 | 22秒 | 161 ms |
-| `JaGovFaqsRetrieval` | `keyword` | 0.611 | 0.762 | 0.563 | 0.773 | 9.7秒 | 217 ms |
-| `JaGovFaqsRetrieval` | `hybrid` | 0.690 | 0.879 | 0.627 | 0.773 | 410秒 | 424 ms |
+| `NLPJournalTitleAbsRetrieval.V2` | `vector` | 0.983 | 0.996 | 0.979 | 0.978 | 17秒 | 152 ms |
+| `NLPJournalTitleAbsRetrieval.V2` | `hybrid` | 0.969 | 0.996 | 0.960 | 0.978 | 18秒 | 168 ms |
+| `NLPJournalTitleAbsRetrieval.V2` | `keyword` | 0.964 | 0.990 | 0.955 | 0.978 | 0.5秒 | 127 ms |
+| `JaGovFaqsRetrieval` | `vector` | 0.762 | 0.885 | 0.722 | 0.773 | 442秒 | 446 ms |
+| `JaGovFaqsRetrieval` | `hybrid` | 0.690 | 0.879 | 0.627 | 0.773 | 486秒 | 437 ms |
+| `JaGovFaqsRetrieval` | `keyword` | 0.611 | 0.762 | 0.563 | 0.773 | 9.2秒 | 212 ms |
 
-`keyword` を基準にした `hybrid` の nDCG@10 の差（同じ質問どうし）:
+`vector` を基準にした nDCG@10 の差（同じ質問どうし）:
 
-| タスク | 差 | 95%区間 | 良くなった / 悪くなった質問 | 符号検定の p |
-| --- | --- | --- | --- | --- |
-| `NLPJournalTitleAbsRetrieval.V2` | +0.005 | +0.002 〜 +0.009 | 12 / 3 | 0.035 |
-| `JaGovFaqsRetrieval` | +0.078 | +0.070 〜 +0.086 | 506 / 103 | < 0.001 |
+| タスク | 設定 | 差 | 95%区間 | 良くなった / 悪くなった質問 | 符号検定の p |
+| --- | --- | --- | --- | --- | --- |
+| `NLPJournalTitleAbsRetrieval.V2` | `hybrid` | −0.014 | −0.023 〜 −0.007 | 8 / 30 | < 0.001 |
+| `NLPJournalTitleAbsRetrieval.V2` | `keyword` | −0.019 | −0.030 〜 −0.010 | 8 / 28 | 0.001 |
+| `JaGovFaqsRetrieval` | `hybrid` | −0.073 | −0.082 〜 −0.063 | 167 / 768 | < 0.001 |
+| `JaGovFaqsRetrieval` | `keyword` | −0.151 | −0.166 〜 −0.136 | 200 / 734 | < 0.001 |
 
+- **ベクトル検索は、ruri-v3 の力をほぼそのまま出せている。** `vector` は公開値と TitleAbs で +0.005、JaGovFaqs で −0.010 の差です。jmteb-rust の Ollama の例（JaGovFaqs 0.766）とも近く、差は量子化（Q8_0）の範囲です。チャンクに分けても、短い文書のタスクでは値を損なっていません。
 - **キーワード検索は、文字2文字組の BM25 と同じ水準。** jmteb-rust の README の値（TitleAbs 0.966、JaGovFaqs 0.607）とほぼ同じです。
-- **ベクトル検索を足すと、JaGovFaqs で大きく上がる。** ただし `hybrid`（0.690）は、ruri-v3 のベクトル検索だけの値（jmteb-rust の Ollama の例で 0.766、公開値 0.773）より 0.08 ほど低い値です。キーワード検索との RRF の融合が、言い換えの多いこのタスクでは足を引っ張っている見込みがあります。ベクトル検索だけの設定で測って確かめます。
-- **JaGovFaqs の3問は、検索が受け付けない。** キーワード検索の上限（64語）を超える長い質問で、`INVALID_ARGUMENT` を返します。道具は何も見つからなかった質問として数えています（2,048問中3問なので、平均への影響は最大 0.0015）。
-- 検索の時間は、1回ごとに CLI を起動する時間を含みます。`hybrid` の構築の時間は、ほぼすべてが Ollama での埋め込みです。
+- **JMTEB では、融合するとベクトル検索だけより下がる。** JaGovFaqs で −0.073、悪くなった質問が良くなった質問の4倍以上です。言い換えの多いタスク（質問と正解の重なり 0.40）で、重みが同じ RRF では、キーワード検索の順位が強く効きすぎています。
+- **自前のベンチマークでは、逆にベクトル検索だけが大きく劣る。** 上の `benches/retrieval.mjs` の `dev` 78件で、`vector` は `hybrid` より文脈の回収が 0.205 低い値でした（20件で悪くなり4件で良くなった、p = 0.002）。nDCG@10 も平均で 0.168 低くなりましたが、質問の数では30件で悪く22件で良く、符号検定では差と言えません（p = 0.33）。識別子（`identifier`）と言葉どおりの質問（`lexical`）で特に弱くなります。製品の文書には型番や設定名が多いので、キーワード検索は外せません。
+- **融合の重みは、`dev` で決める。** 検索モジュールの `weight`（`fusion.rrf` で各順位に掛ける重み）で、ベクトル検索を重くする余地があります。JaGovFaqs には test しかないので、この値を見て重みを決めてはいけません。自前の `dev` と MLDR の dev で重みを選び、JaGovFaqs の test は選んだ後に一度だけ確かめます。
+- **JaGovFaqs の3問は、キーワード検索が受け付けない。** 上限（64語）を超える長い質問で、`INVALID_ARGUMENT` を返します。`keyword` と `hybrid` はこの3問で何も返さず、道具はそれを何も見つからなかった質問として数えています（平均への影響は最大 0.0015）。`vector` はこの3問にも答えます。
+- 検索の時間は、1回ごとに CLI を起動する時間を含みます。`vector` と `hybrid` の構築の時間は、ほぼすべてが Ollama での埋め込みです。
