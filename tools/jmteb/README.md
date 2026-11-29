@@ -52,7 +52,7 @@ cargo run --release --manifest-path tools/jmteb/Cargo.toml -- \
 
 - `nest search` が質問そのものを受け付けなかったとき（`INVALID_ARGUMENT`。たとえばキーワード検索の語の数の上限を超える長い質問）は、何も見つからなかった質問として数えます。製品を今の動きのまま測るためで、質問を道具の側で縮めることはしません。受け付けなかった質問の数を表の `Refused queries` と `knowledge-nest.json` の `refused` に出します。ほかの失敗では止まります。
 
-- 利用者のグローバル設定（`~/.knowledge-nest/config.yaml`）は使いません。空のファイルを `KNOWLEDGE_NEST_GLOBAL_CONFIG` に渡すので、測る中身は渡した設定ファイルだけで決まります。
+- 利用者のグローバル設定（`~/.knowledge-nest/config.yaml`）は使いません。`KNOWLEDGE_NEST_GLOBAL_CONFIG` に、ない名前のファイルを渡すので、測る中身は渡した設定ファイルだけで決まります。
 - 一時フォルダは実行ごとに新しく作り、終わったら消します。消す前に、この道具が作ったフォルダであることを確かめます。
 
 ## 公平に比べるための決まり
