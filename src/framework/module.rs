@@ -153,25 +153,38 @@ impl<'a> StepContext<'a> {
         read_list(self.objects, &snapshot.list)
     }
 
-    /// What the same processing made from `input` before, when that object is still kept.
-    pub fn reuse(&mut self, input: &ObjectId) -> StoreResult<Option<ObjectId>> {
-        if let Some(output) = self.pending.iter().rev().find_map(|entry| match entry {
-            Entry::Produced {
-                input: done,
-                output,
-                ..
-            } if done == input => Some(output.clone()),
-            _ => None,
-        }) {
-            return Ok(Some(output));
+    /// What the same processing made from `input` before, in order, when all those objects are
+    /// still kept. `None` when nothing was made from it, or something made is gone.
+    pub fn reuse(&mut self, input: &ObjectId) -> StoreResult<Option<Vec<ObjectId>>> {
+        let pending: Vec<ObjectId> = self
+            .pending
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Produced {
+                    input: done,
+                    output,
+                    ..
+                } if done == input => Some(output.clone()),
+                _ => None,
+            })
+            .collect();
+        if !pending.is_empty() {
+            return Ok(Some(pending));
         }
-        match self.runs.produced(&self.process, input)? {
-            Some(output) if self.objects.size(&output)?.is_some() => Ok(Some(output)),
-            _ => Ok(None),
+        let outputs = self.runs.produced(&self.process, input)?;
+        if outputs.is_empty() {
+            return Ok(None);
         }
+        for output in &outputs {
+            if self.objects.size(output)?.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(outputs))
     }
 
-    /// Records that this step made `output` from `input`.
+    /// Records that this step made `output` from `input`. Call it once for each output, in
+    /// order, when one input makes several.
     pub fn produced(&mut self, input: ObjectId, output: ObjectId) -> StoreResult<()> {
         self.push(Entry::Produced {
             step: self.step,

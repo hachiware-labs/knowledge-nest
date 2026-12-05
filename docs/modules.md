@@ -53,6 +53,50 @@ PDF の文字層とページ位置を抽出します。
 | `unsupported` | 列挙 | `"error"` | `error`、`skip` |
 | `match` | 配列 | 省略可 | — |
 
+### loader.html.scraper
+
+HTML の本文を scraper で読み取ります。`nest source` で使います。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `match` | 配列 | 省略可 | — |
+
+### loader.pdf.pdf_oxide
+
+PDF の文字層を pdf_oxide で読み取ります。`nest source` で使います。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `match` | 配列 | 省略可 | — |
+
+### loader.document.docling
+
+Office、古い Office、ODF、EPUB、RTF の文書を docling で読み取ります。`nest source` で使います。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `match` | 配列 | 省略可 | — |
+
+### loader.ocr.oar_ocr
+
+画像を、`match` で指定した PDF は全ページを画像にして、oar-ocr で CPU で読み取ります。`nest source` で使います。
+
+必要な構成は `ocr tool` です。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `match` | 配列 | 省略可 | — |
+
+### loader.ocr.lightonocr
+
+画像を、`match` で指定した PDF は全ページを画像にして、LightOnOCR で読み取ります。`nest source` で使います。
+
+必要な構成は `ocr tool` です。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `match` | 配列 | 省略可 | — |
+
 ### loader.ocr
 
 追加した OCR モデルで文字と元のページ位置を抽出します。

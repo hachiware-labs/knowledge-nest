@@ -918,6 +918,11 @@ fn dispatch(
         state.warnings.extend(outcome.warnings);
         return Ok(Done::Data(outcome.output));
     }
+    // The extract stage runs on the framework (docs/extract.md); build still runs the former
+    // source stage until transform moves too.
+    if command == "source" {
+        return crate::cli_extract::run(env, &project, parsed).map(Done::Data);
+    }
     if command == "build" || STAGES.contains(&command) {
         if !flag("dry-run") {
             state.run_id = Some(new_run_id());

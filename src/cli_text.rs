@@ -278,6 +278,67 @@ fn stage_rows(data: &ConfigValue) -> Vec<(String, String)> {
 }
 
 /// `build`, `source`, `transform` and `index`, with or without `--dry-run`.
+/// `nest source` on the framework: each step, the snapshots made and the files not read.
+fn extract_text(data: &ConfigValue) -> String {
+    let mut lines = Vec::new();
+    let dry_run = truthy(data.get("dry_run"));
+    if dry_run {
+        lines.push("Dry run: nothing was written.".to_owned());
+    } else {
+        lines.push(format!("Run {}", js_string(data.get("run"))));
+    }
+    for step in items(data.get("steps")) {
+        let mut module = js_string(step.get("module"));
+        if let Some(label) = step.get("label").and_then(ConfigValue::as_str) {
+            module = format!("{module} ({label})");
+        }
+        let what = if dry_run {
+            js_string(step.get("output_type"))
+        } else {
+            format!(
+                "{:<9} {} #{} ({})",
+                js_string(step.get("outcome")),
+                js_string(step.get("type")),
+                js_string(step.get("snapshot")),
+                js_string(step.get("count"))
+            )
+        };
+        lines.push(format!(
+            "  {:>2} {:<52} {what}",
+            js_string(step.get("position")),
+            module
+        ));
+    }
+    if !dry_run {
+        let snapshot = |name: &str| {
+            let value = data.get(name);
+            format!(
+                "#{} ({})",
+                js_string(value.and_then(|value| value.get("snapshot"))),
+                js_string(value.and_then(|value| value.get("count")))
+            )
+        };
+        lines.push(format!("Files: {}", snapshot("files")));
+        lines.push(format!("Documents: {}", snapshot("documents")));
+        let failed = items(data.get("failed"));
+        if !failed.is_empty() {
+            lines.push(format!("Not read: {}", failed.len()));
+            for failure in failed.iter().take(20) {
+                lines.push(format!(
+                    "  {} {}: {}",
+                    js_string(failure.get("code")),
+                    js_string(failure.get("name")),
+                    js_string(failure.get("message"))
+                ));
+            }
+            if failed.len() > 20 {
+                lines.push(format!("  and {} more", failed.len() - 20));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
 fn build_text(command: &str, data: &ConfigValue) -> String {
     let mut lines = Vec::new();
     if let Some(files) = data
@@ -1167,6 +1228,7 @@ pub fn text_output(
     context: Option<&ConfigValue>,
 ) -> Option<String> {
     Some(match command {
+        "source" if present(data.get("steps")).is_some() => extract_text(data),
         "build" | "source" | "transform" | "index" => build_text(command, data),
         "search" => search_text(data),
         "ask" => answer_text(data, context),

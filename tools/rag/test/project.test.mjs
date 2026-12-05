@@ -269,7 +269,12 @@ test('runs only the selected stages and indexes the saved chunk ranges', { timeo
   await writeFile(doc, '準備の案内\n作業手順はこちら\n後片付け\n');
   await assert.rejects(json('transform'), { code: 3 });
   await assert.rejects(json('index'), { code: 3 });
-  const source = (await json('source')).data;
+  // nest source runs the extract stage on the framework (docs/extract.md); build still runs the former one.
+  const extracted = (await json('source')).data;
+  assert.equal(extracted.documents.count, 1);
+  assert.deepEqual(extracted.failed, []);
+  assert.equal((await json('source')).data.steps.at(-1).outcome, 'reused');
+  const source = (await json('build', '--until', 'source')).data;
   assert.deepEqual(Object.keys(source.stages), ['source']);
   const config = parse(await readFile(path, 'utf8'));
   config.transform.modules[1].with.size = 10;

@@ -582,9 +582,19 @@ fn load_one(
             .ocr_version
             .strip_prefix("oar-ocr@")
             .unwrap_or(&request.ocr_version);
-        crate::ocr::parse(home, version, &read.bytes, &|| cancel.check().is_ok())?
+        crate::ocr::parse(
+            home,
+            version,
+            &read.bytes,
+            crate::ocr::PdfPages::WithoutText,
+            &|| cancel.check().is_ok(),
+        )?
     } else if file.kind == "ocr" {
-        crate::lighton::parse(request.lighton.as_ref(), &read.bytes, &|| {
+        crate::lighton::parse(
+            request.lighton.as_ref(),
+            &read.bytes,
+            crate::ocr::PdfPages::WithoutText,
+            &|| {
             cancel.check().is_ok()
         })?
     } else if file.kind == "html" {

@@ -9,7 +9,7 @@ Knowledge-Nest が作るものは、どれも同じ仕組みで保管し、同�
 | 範囲 | 内容 |
 | --- | --- |
 | 定める | DB の層、ObjectStore、型、SnapshotStore、RunLog、モジュールとエンジンの流し方、正しさの守り方、保管の設定 |
-| 定めない | 取り込み、変換、索引、検索の各段で、何をどの型で作るか。流れに沿って、取り込み → 変換 → 索引 → 検索 の順に、別の文書で決める（取り込みは [extract.md](extract.md)） |
+| 定めない | 取り込み、変換、索引、検索の各段で、何をどの型で作るか。流れに沿って、取り込み → 変換 → 索引 → 検索 の順に、別の文書で決める（取り込みは [extract.md](extract.md)、変換は [transform.md](transform.md)） |
 
 - **CLI と設定ファイルの方式は変えない。** 利用者が触れるのは、今までどおり `nest` のコマンドと `KnowledgeNestfile.yaml`（段ごとの区切りに `use` と `with` でモジュールを並べる形）である。変わるのは、その後ろの仕組みだけである。足すのは、保管を選ぶ省略できる区切り `storage`（11節）だけで、書かなければ今までどおり手元の SQLite に置く。
 - **差し替えられる層を先に決める。** どの層も共通のインターフェースの後ろに実装を置く。DB は SQLite と PostgreSQL を同じインターフェースで扱う。
@@ -340,7 +340,7 @@ pub enum Entry {
 
 | 記録 | 意味 | 使い道 |
 | --- | --- | --- |
-| `Produced` | この処理で、この入力の項目から、この出力の項目を作った | 項目ごとの再利用。`produced(process, input)` で、同じ処理の前の結果を引く |
+| `Produced` | この処理で、この入力の項目から、この出力の項目を作った。1つの入力から複数の出力を作ったときは、出力ごとに1つ書く | 項目ごとの再利用。`produced(process, input)` で、同じ処理の前の結果を引く |
 | `Observed` | 外から読んだ名前（パス）の、大きさと更新日時。読んで取り込んだときは、そのオブジェクト | 取ってくるのに手間がかかる源（Web など）で、大きさと更新日時が同じなら取り直さずに済ます近道。ファイルの走査は大きさと更新日時を読むだけなので使わない |
 | `Failed` | 項目ごとの失敗 | 状態の表示と、やり直し |
 | `Purged` | 消したオブジェクト | 回収と完全な削除の記録 |
@@ -384,7 +384,7 @@ pub trait RunLog: Send + Sync {
     fn consumers(&self, snapshot: SnapshotId) -> StoreResult<Vec<Step>>;
 
     fn record(&self, entries: &[Entry]) -> StoreResult<()>;
-    fn produced(&self, process: &ProcessId, input: &ObjectId) -> StoreResult<Option<ObjectId>>;
+    fn produced(&self, process: &ProcessId, input: &ObjectId) -> StoreResult<Vec<ObjectId>>; // 最後のステップの出力を、書いた順に
     fn last_observed(&self, source: &str, name: &str) -> StoreResult<Option<Observation>>;
     fn failures(&self, step: StepId) -> StoreResult<Vec<Failure>>;
 
@@ -432,8 +432,8 @@ pub struct StepOutput {
 | --- | --- |
 | `objects()`、`snapshots()` | 保管を読む、書く |
 | `items(&snapshot)` | Snapshot の一覧の項目を読む |
-| `reuse(&input)` | 同じ処理の前の `Produced` から、出力の項目を引く。出力のオブジェクトが残っているときだけ返す |
-| `produced(input, output)` | `Produced` を記録する |
+| `reuse(&input)` | 同じ処理の前の `Produced` から、出力の項目を書いた順にすべて引く。出力のオブジェクトがすべて残っているときだけ返す |
+| `produced(input, output)` | `Produced` を記録する。1つの入力から複数の出力を作ったときは、出力ごとに順に呼ぶ |
 | `observed(…)`、`last_observed(name)` | 外から読んだものの観測を記録する、前の観測を引く |
 | `failed(name, code, message)` | 項目ごとの失敗を記録する |
 | `progress(done, total)` | 進み具合を伝える |
@@ -517,7 +517,7 @@ storage:
 | RunLog | `runs(id, command, config, plan, cause, host, user_name, started_at, heartbeat_at, progress, ended_at, outcome)` | |
 | | `steps(id, run, position, stage, module, module_version, args, process, output_type, source, step_key, started_at, ended_at, outcome, output, degraded, counts, stats)` | `run`、`step_key`、`output` |
 | | `step_inputs(step, position, snapshot)` | `(step, position)`、`snapshot` |
-| | `produced(step, process, input, output)` | `(step, input)`、`(process, input)` |
+| | `produced(id, step, process, input, output)`。`id` は連番で、書いた順を持つ | `(step, input, output)`、`(process, input)` |
 | | `observed(step, source, name, size, modified, object, recorded_at)` | `(source, name)` |
 | | `failures(step, name, code, message)` | `step` |
 | | `purged(run, object, purged_at)` | `object` |
@@ -537,7 +537,7 @@ cargo test --lib framework
 
 ## 14 未決事項と次に決めること
 
-- **流れの各段。** 取り込み、変換、索引、検索の順に、型とモジュールを決める。取り込みは [取り込みの層](extract.md) で決めた。索引と検索の層（実装の選び方、`Slot` と絞り込み）は、索引の段で決める。
+- **流れの各段。** 取り込み、変換、索引、検索の順に、型とモジュールを決める。取り込みは [取り込みの層](extract.md)、変換は [変換の層](transform.md) で決めた。索引と検索の層（実装の選び方、`Slot` と絞り込み）は、索引の段で決める。
 - **大きなオブジェクト。** 索引のファイルなど、大きなバイト列を ObjectStore に置くときに、まとめて読み書きせずに流す操作が要るかもしれない。
 - **保管どうしの移行。** 移す先が振った ID への付け替え表を作り、Snapshot の一覧、記録、`StepKey` を書き直す。
 - **回収と完全な削除。** 名前とステップから辿れないオブジェクトと Snapshot を消す手順。

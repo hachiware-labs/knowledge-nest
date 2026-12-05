@@ -323,8 +323,28 @@ fn run_log(storage: &Storage) {
     ];
     runs.record(&entries).unwrap();
     runs.record(&entries[..1]).unwrap();
-    assert_eq!(runs.produced(&process, &a).unwrap(), Some(b.clone()));
-    assert_eq!(runs.produced(&process, &b).unwrap(), None);
+    assert_eq!(runs.produced(&process, &a).unwrap(), vec![b.clone()]);
+    assert!(runs.produced(&process, &b).unwrap().is_empty());
+    // One input that makes several outputs keeps them in the order they were recorded.
+    let (c, z, y) = (
+        ObjectId("c".into()),
+        ObjectId("z".into()),
+        ObjectId("y".into()),
+    );
+    runs.record(&[
+        Entry::Produced {
+            step: step.id,
+            input: c.clone(),
+            output: z.clone(),
+        },
+        Entry::Produced {
+            step: step.id,
+            input: c.clone(),
+            output: y.clone(),
+        },
+    ])
+    .unwrap();
+    assert_eq!(runs.produced(&process, &c).unwrap(), vec![z, y]);
     let seen = runs.last_observed("docs", "x.md").unwrap().unwrap();
     assert_eq!(
         (seen.size, seen.modified, seen.object),
@@ -485,7 +505,7 @@ impl StepModule for Upper {
         for (done, item) in items.iter().enumerate() {
             let input = ObjectId(item.clone());
             let output = match cx.reuse(&input)? {
-                Some(output) => output,
+                Some(outputs) => outputs[0].clone(),
                 None => {
                     if fresh == self.fail_after.load(Ordering::SeqCst) {
                         return Err(StepError::new("BROKEN", "upper broke"));

@@ -30,6 +30,20 @@ for (const [category, description] of Object.entries({
     unsupported: choice(['error', 'skip'], 'error'), match,
   }, description, (input, args, ctx) => ctx.load(input, { ...args, category }, ctx));
 }
+// The loaders of the extract stage on the framework (docs/extract.md), which nest source runs.
+for (const [name, description] of Object.entries({
+  'loader.html.scraper': 'Read the main content of HTML pages with scraper.',
+  'loader.pdf.pdf_oxide': 'Read the text layer of PDFs with pdf_oxide.',
+  'loader.document.docling': 'Read Office, legacy Office, ODF, EPUB and RTF documents with docling.',
+})) {
+  register(name, 'source', 'parser', 'files', 'corpus', { match }, description, () => undefined);
+}
+for (const [name, description] of Object.entries({
+  'loader.ocr.oar_ocr': 'Recognize images, and every page of PDFs by match, with oar-ocr on the CPU.',
+  'loader.ocr.lightonocr': 'Recognize images, and every page of PDFs by match, with LightOnOCR.',
+})) {
+  register(name, 'source', 'parser', 'files', 'corpus', { match }, description, () => undefined, { requires: ['ocr tool'] });
+}
 register('loader.ocr', 'source', 'parser', 'files', 'corpus', {
   unsupported: choice(['error', 'skip'], 'error'), match,
 }, 'Extract text and original page positions with the installed OCR model.',

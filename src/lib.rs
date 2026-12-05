@@ -26,6 +26,8 @@ mod plans;
 pub mod records;
 pub mod registry;
 pub mod settings;
+#[cfg(any(feature = "node", test))]
+pub mod stages;
 mod source;
 mod storage;
 pub mod store;
@@ -46,6 +48,8 @@ mod chunk_context;
 mod cli_args;
 #[cfg(all(feature = "node", not(test)))]
 mod cli_dictionary;
+#[cfg(all(feature = "node", not(test)))]
+mod cli_extract;
 #[cfg(all(feature = "node", not(test)))]
 mod cli_models;
 #[cfg(all(feature = "node", not(test)))]

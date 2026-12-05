@@ -158,14 +158,25 @@ type Page = Result<String, image::RgbImage>;
 /// Recognizes one page image: blocks of text with boxes scaled to 0..1000, in reading order.
 pub type Recognize<'a> = dyn FnMut(image::RgbImage) -> Result<Vec<(String, [f64; 4])>, String> + 'a;
 
-/// Reads a scanned PDF or an image with an OCR tool. PDF pages keep their text layer; the other
-/// pages are rendered and recognized. Returns `{ content, format: "text", locations, parser }`.
+/// Which pages of a PDF are rendered and recognized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdfPages {
+    /// Pages with a text layer keep it; the others are recognized.
+    WithoutText,
+    /// Every page is recognized, whatever text layer it has.
+    All,
+}
+
+/// Reads a scanned PDF or an image with an OCR tool, recognizing the PDF pages `pages` says.
+/// Returns `{ content, format: "text", locations, parser }`.
 pub fn read(
     bytes: &[u8],
+    pages: PdfPages,
     check: &dyn Fn() -> bool,
     recognize: &mut Recognize,
     parser: ConfigValue,
 ) -> Result<ConfigValue, String> {
+    let recognized_pages = pages;
     let mut lines: Vec<String> = Vec::new();
     let mut locations = Vec::new();
     let mut add = |page: usize, block: &str, bbox: Option<[f64; 4]>| {
@@ -209,7 +220,11 @@ pub fn read(
                     if !check() {
                         return Err("Aborted".into());
                     }
-                    let layer = document.extract_text(index).unwrap_or_default();
+                    let layer = if recognized_pages == PdfPages::All {
+                        String::new()
+                    } else {
+                        document.extract_text(index).unwrap_or_default()
+                    };
                     if !layer.trim().is_empty() {
                         pages.push((index + 1, Ok(layer)));
                         continue;
@@ -267,6 +282,7 @@ pub fn parse(
     home: &str,
     version: &str,
     bytes: &[u8],
+    pages: PdfPages,
     check: &dyn Fn() -> bool,
 ) -> Result<ConfigValue, String> {
     let home = Path::new(home);
@@ -282,7 +298,7 @@ pub fn parse(
         ("tool".into(), text("oar-ocr")),
         ("version".into(), text(version)),
     ]);
-    read(bytes, check, &mut recognize, parser)
+    read(bytes, pages, check, &mut recognize, parser)
 }
 
 #[cfg(test)]
@@ -297,13 +313,19 @@ mod tests {
         image::DynamicImage::ImageRgb8(image)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let error = parse(&home.path().to_string_lossy(), "1", &png, &|| true).unwrap_err();
+        let error = parse(&home.path().to_string_lossy(), "1", &png, PdfPages::WithoutText, &|| true).unwrap_err();
         assert!(error.contains("Run nest add ocr"), "{error}");
         let text_layer = pdf_oxide::api::Pdf::from_text("Text layer")
             .unwrap()
             .to_bytes()
             .unwrap();
-        let parsed = parse(&home.path().to_string_lossy(), "1", &text_layer, &|| true).unwrap();
+        let parsed = parse(
+            &home.path().to_string_lossy(),
+            "1",
+            &text_layer,
+            PdfPages::WithoutText,
+            &|| true,
+        ).unwrap();
         assert!(
             parsed
                 .get("content")

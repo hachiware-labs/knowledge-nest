@@ -283,6 +283,35 @@ fn build() -> Vec<ModuleInfo> {
             description,
         ));
     }
+    // The loaders of the extract stage on the framework (docs/extract.md), which nest source runs.
+    for (name, description) in [
+        (
+            "loader.html.scraper",
+            "Read the main content of HTML pages with scraper.",
+        ),
+        (
+            "loader.pdf.pdf_oxide",
+            "Read the text layer of PDFs with pdf_oxide.",
+        ),
+        (
+            "loader.document.docling",
+            "Read Office, legacy Office, ODF, EPUB and RTF documents with docling.",
+        ),
+    ] {
+        list.push(Module::new(name, parser, vec![MATCH], description));
+    }
+    for (name, description) in [
+        (
+            "loader.ocr.oar_ocr",
+            "Recognize images, and every page of PDFs by match, with oar-ocr on the CPU.",
+        ),
+        (
+            "loader.ocr.lightonocr",
+            "Recognize images, and every page of PDFs by match, with LightOnOCR.",
+        ),
+    ] {
+        list.push(Module::new(name, parser, vec![MATCH], description).requires(&["ocr tool"]));
+    }
     list.extend([
         Module::new(
             "loader.ocr",
@@ -835,7 +864,7 @@ mod tests {
     #[test]
     fn describes_modules_in_registration_order() {
         let names: Vec<_> = modules().iter().map(|module| module.name).collect();
-        assert_eq!(names.len(), 24);
+        assert_eq!(names.len(), 29);
         assert_eq!(names[0], "source.filesystem");
         let text = serde_json::to_string(module("hannoy.index").unwrap()).unwrap();
         assert!(

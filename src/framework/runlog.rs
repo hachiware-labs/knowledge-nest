@@ -326,8 +326,9 @@ pub trait RunLog: Send + Sync {
     fn consumers(&self, snapshot: SnapshotId) -> StoreResult<Vec<Step>>;
 
     fn record(&self, entries: &[Entry]) -> StoreResult<()>;
-    /// What the same processing made from `input` before.
-    fn produced(&self, process: &ProcessId, input: &ObjectId) -> StoreResult<Option<ObjectId>>;
+    /// What the same processing made from `input` before: the outputs of the latest step that
+    /// made any, in the order it recorded them. Empty when none did.
+    fn produced(&self, process: &ProcessId, input: &ObjectId) -> StoreResult<Vec<ObjectId>>;
     fn last_observed(&self, source: &str, name: &str) -> StoreResult<Option<Observation>>;
     fn failures(&self, step: StepId) -> StoreResult<Vec<Failure>>;
 
@@ -405,12 +406,14 @@ fn migrations() -> Vec<Migration> {
             ),
             Change::index("step_inputs", &["snapshot"]),
             Change::CreateTable(
+                // One input may make several outputs; `id` keeps the order they were made in.
                 TableDef::new("produced")
+                    .column("id", Serial)
                     .column("step", Int)
                     .column("process", Text)
                     .column("input", Text)
                     .column("output", Text)
-                    .primary_key(&["step", "input"]),
+                    .unique(&["step", "input", "output"]),
             ),
             Change::index("produced", &["process", "input"]),
             Change::CreateTable(
@@ -868,16 +871,16 @@ impl RunLog for DatabaseRunLog {
         Ok(())
     }
 
-    fn produced(&self, process: &ProcessId, input: &ObjectId) -> StoreResult<Option<ObjectId>> {
-        Ok(self
-            .db
-            .row(
-                "SELECT output FROM produced WHERE process = $1 AND input = $2 ORDER BY step DESC LIMIT 1",
+    fn produced(&self, process: &ProcessId, input: &ObjectId) -> StoreResult<Vec<ObjectId>> {
+        self.db
+            .rows(
+                "SELECT output FROM produced WHERE process = $1 AND input = $2 AND step = \
+                 (SELECT MAX(step) FROM produced WHERE process = $1 AND input = $2) ORDER BY id",
                 &[process.0.as_str().into(), input.0.as_str().into()],
             )?
-            .map(|row| row.text(0))
-            .transpose()?
-            .map(ObjectId))
+            .into_iter()
+            .map(|row| Ok(ObjectId(row.text(0)?)))
+            .collect()
     }
 
     fn last_observed(&self, source: &str, name: &str) -> StoreResult<Option<Observation>> {

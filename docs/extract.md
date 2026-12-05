@@ -4,15 +4,15 @@
 
 ## 1 この文書について
 
-この文書は、流れの最初の段である取り込み（Extract）の層を定める。保管、型、Snapshot、RunLog、モジュールとエンジンは [フレームワーク](framework.md) に従う。
+この文書は、流れの最初の段である取り込み（Extract）の層を定める。保管、型、Snapshot、RunLog、モジュールとエンジンは [フレームワーク](framework.md) に従う。次の段は [変換の層](transform.md) である。
 
 | 範囲 | 内容 |
 | --- | --- |
-| 定める | 層のインターフェース（`Source`、`select`、`Loader`、`collect`）、受け渡すデータ（`FileEntry`、`Document`）、ローダーの振り分けの規則、モジュールの名前の付け方、モジュールとライブラリの一覧 |
-| 定めない | 個々のモジュールが、どう読むか。`Document` の中身の形は、変換の段と合わせて決める |
+| 定める | 層のインターフェース（`Source`、`select`、`Loader`、`collect`、`attributes`）、受け渡すデータ（`FileEntry`、`Document`）、ローダーの振り分けの規則、文書の属性、モジュールの名前の付け方、モジュールとライブラリの一覧 |
+| 定めない | 個々のモジュールが、どう読むか |
 
 - **層のインターフェースは、入るデータと出るデータだけで決める。** ファイルの開き方、形式の判定、OCR の手順などは、各モジュールの設計で決める。
-- **設定ファイルの方式は変えない。** 取り込みは今までどおり `source` の区切りに `use` と `with` でモジュールを並べる。変わるのはモジュールの名前（6節）と、その後ろの仕組みである。
+- **設定ファイルの方式は変えない。** 取り込みは今までどおり `source` の区切りに `use` と `with` でモジュールを並べる。変わるのはモジュールの名前（7節）と、その後ろの仕組みである。
 
 ## 2 流れ
 
@@ -21,6 +21,7 @@
  select（層）              → Snapshot（FileEntry[]）  ローダーごとに1つ
  Loader（モジュール）       → Snapshot（ローダーの型[]）  例：Document[]、Figure[]
  collect（層）             → Snapshot（型[]）  型ごとに1つ
+ attributes（層）          → Snapshot（Document[]）  利用者の属性を付け、属性をそろえる
 ```
 
 | 部品 | 作る人 | 入力 | 出力 | ステップ |
@@ -29,8 +30,9 @@
 | `select` | 層 | `FileEntry[]` | `FileEntry[]` | ローダーごとに1つ |
 | `Loader` | モジュール | `FileEntry[]` | ローダーの型の項目の一覧 | ローダーごとに1つ |
 | `collect` | 層 | 同じ型のローダーの Snapshot | その型の一覧 | 型ごとに1つ |
+| `attributes` | 層 | `Document[]` | `Document[]` | 1つ |
 
-`select` と `collect` は層の共通の部分で、モジュールではない。差し替えるのは `Source` と `Loader` である。
+`select`、`collect`、`attributes` は層の共通の部分で、モジュールではない。差し替えるのは `Source` と `Loader` である。
 
 ## 3 受け渡すデータ
 
@@ -48,19 +50,36 @@ pub struct FileEntry {
 - **`Source` は、大きさと更新日時を読むだけである。** 中身は読まない。
 - **原本は保管しない。** ObjectStore に入るのは `FileEntry` だけである。中身は、ローダーが元の場所から読む。
 - **変わったかどうかは、`FileEntry` のオブジェクトで分かる。** 4つの値のどれかが変われば、別のオブジェクトになる。ファイルを動かしても、更新日時が変わっても、読み直す。
+- **属性は `FileEntry` に入れない。** 入れると、属性を書き換えただけで全ファイルを読み直すことになる（6.2節）。
 
 ### 3.2 Document
+
+取り込みと変換は、同じ `Document` を受け渡す。変換で分けたチャンクも `Document` である（[変換の層](transform.md) 3節）。
 
 ```rust
 pub struct Document {
     pub source: String,
     pub path: String,
-    pub content: ...,     // 形は変換の段と合わせて決める
+    pub content: Content,
+    /// text の位置と、取り込んだ Document の位置の対応。取り込んだ Document は持たない
+    pub origin: Option<Vec<Span>>,
+    /// 索引で本文の先頭に付ける行。取り込んだ Document では空
+    pub context: String,
+    /// 利用者の属性。宣言のない JSON のオブジェクト（6節）
+    pub attributes: Map<String, Value>,
+}
+
+pub struct Content {
+    pub format: String,             // markdown か text
+    pub text: String,
+    pub locations: Option<Value>,   // ページ、行、枠など、読み取った構造
 }
 ```
 
 - **ローダーが読んだものは、項目として ObjectStore に入れる。** 文書として読むローダーは `Document` を作る。図を読むローダーは、別の型（例：`Figure`）を作ってよい。
 - **項目を包む型は作らない。** 後の段が受け取るのは `Snapshot（Document[]）` そのものである。
+- **何でも入る袋（metadata）は持たない。** 読み取った構造は `locations`、元との対応は `origin`、利用者の属性は `attributes` と、意味ごとに欄を分ける。袋にすると、モジュールが好きなものを詰め、どれで絞り込めるのかが分からなくなるためである。
+- **取り込んだ Document が、根拠の元である。** 検索の結果で見せる本文は、`source` と `path` で引いた取り込みの Document の本文である。
 
 ## 4 インターフェース
 
@@ -71,7 +90,7 @@ Source: （引数） → Snapshot（FileEntry[]）
 ```
 
 - 走査した結果を `FileEntry` の一覧として返す。
-- 源が複数あるときは、源ごとに1つのステップにする（7節）。
+- 源が複数あるときは、源ごとに1つのステップにする（11節の未決事項）。
 
 ### 4.2 select
 
@@ -92,6 +111,7 @@ Loader: FileEntry → 0個以上の項目（型はローダーが決める）
 - **1つのローダーが1つのステップである。** 項目ごとの処理の ID は持たない。
 - 項目を作るたびに、`Produced { input: FileEntry のオブジェクト, output: 項目のオブジェクト }` を記録する。
 - 読めなかったファイルは、`Failed` を記録して、項目を作らない。
+- **ファイルの中にある属性は、ローダーが読んで `attributes` に入れる。** 例えば Markdown の frontmatter である（6.1節）。そろえるのは層である（6.3節）。
 - **より細かく読み分けたいときは、同じインターフェースで独自のローダーを作る。** 層は変えない。
 
 ### 4.4 collect
@@ -103,7 +123,17 @@ collect: Snapshot（T[]）… → Snapshot（T[]）  型 T ごと
 - 同じ型を作ったローダーの Snapshot を、1つにまとめる。
 - **何も作れなかったファイルは、Snapshot に入らず、RunLog の `Failed` にだけ残る。** 後の段は、受け取った一覧が全部読めたものだと思ってよい。未読かどうかを確かめなくてよい。
 
-### 4.5 例
+### 4.5 attributes
+
+```
+attributes: Snapshot（Document[]）, 利用者の属性の規則 → Snapshot（Document[]）
+```
+
+- 利用者が付けた属性（6.2節）を足し、属性をそろえる（6.3節）。
+- **規則は、`source.filesystem` の `with.attributes` から層が取り出す。** `source.filesystem` の `ProcessId` には入れない。規則を書き換えても、走査とローダーのステップは再利用され、ファイルは読み直さない。
+- 文書ごとに `Produced { input: 入力の文書, output: 出力の文書 }` を記録する。属性が変わらない文書は、前の結果を引く。
+
+### 4.6 例
 
 `docs/` に3つのファイルがあり、規則で `a.md` を `loader.text` に、`b.xlsx` を `loader.document.docling` に、`c.pdf` を `loader.pdf.pdf_oxide` に振る。`c.pdf` は壊れている。
 
@@ -115,6 +145,7 @@ collect: Snapshot（T[]）… → Snapshot（T[]）  型 T ごと
 | `loader.document.docling` | `Document[]`：b.xlsx のシート1、シート2 | `Produced`：b.xlsx → シート1、b.xlsx → シート2 |
 | `loader.pdf.pdf_oxide` | `Document[]`：空 | `Failed`：c.pdf |
 | `collect`（Document） | `Document[]`：a.md、シート1、シート2 | — |
+| `attributes` | `Document[]`：属性を付けた a.md、シート1、シート2 | `Produced`：文書 → 文書 |
 
 次に `a.md` だけを書き換えて流すと、次のようになる。
 
@@ -122,6 +153,7 @@ collect: Snapshot（T[]）… → Snapshot（T[]）  型 T ごと
 - `loader.text` の入力が変わるので、`loader.text` を動かす。a.md の `FileEntry` は新しいオブジェクトなので、`Produced` で前の結果を引けず、読み直す。
 - `loader.document.docling` の入力の `[b.xlsx]` は前と同じ Snapshot なので、`StepKey` でステップごと再利用する（`Reused`）。
 - `collect` は新しい a.md の文書と、前のシート1・シート2をまとめる。
+- `attributes` は、新しい a.md の文書だけに属性を付け、シート1・シート2は前の結果を引く。
 
 ## 5 振り分けの規則
 
@@ -148,7 +180,72 @@ source:
 
 この例では、`results/` の下の `.xlsx` は `loader.command` が読み、ほかの `.xlsx` は `loader.document.docling` が既定の規則で読む。
 
-## 6 モジュールの名前
+## 6 文書の属性
+
+文書は、宣言のない JSON のオブジェクトを属性として持つ。検索は属性で絞り込む（索引と検索の段で決める）。属性の入口は2つある。
+
+| 入口 | 例 | 付ける部品 |
+| --- | --- | --- |
+| ファイルの中 | Markdown の frontmatter | ローダー |
+| 利用者が付ける | 設定に書く規則「このパターンのファイルに、この属性」 | 層の `attributes` |
+
+- **更新日時とパスは属性にしない。** 更新日時は `FileEntry` が持ち、パスでの絞り込みは `path` で行う。
+
+### 6.1 ファイルの中の属性
+
+- **Markdown の frontmatter は、`loader.text` が `attributes` に読み、本文から外す。** frontmatter は属性であって本文ではない。後の段は、本文に YAML が混ざっているかを気にしなくてよい。
+- **本文の行番号は、frontmatter の分だけファイルの行番号より小さくなる。** ファイルの行番号で根拠を示す必要が出たら、`locations` に本文の始まる行を足す。
+- **読めない frontmatter は、属性なしとして扱う。** YAML の誤りや、オブジェクトでない値のときは、警告を残し、frontmatter の範囲は本文から外したまま取り込む。文書の取り込みは止めない。
+
+### 6.2 利用者が付ける属性
+
+利用者の属性は、`source.filesystem` の `with.attributes` に、規則の並びとして書く。
+
+```yaml
+source:
+  modules:
+    - use: source.filesystem
+      with:
+        path: ./docs
+        attributes:
+          - match: ["manuals/**"]
+            values: { department: 保全, kind: 手順書 }
+          - values: { corpus: 社内規程 }      # match を省くと、すべてのファイル
+    - use: loader.auto
+```
+
+- **`match` は、その源の中の場所（`FileEntry.path`）に当てる。** 書き方は、ローダーの `match` と同じである。
+- **合うすべての規則の `values` を足す。** 1つのファイルに、複数の規則が当たってよい。
+- **規則は属性を付けるだけで、ファイルを選ばない。** どのファイルを取り込むかは、走査（`exclude`）と振り分けの規則が決める。
+
+### 6.3 そろえ方と優先の順
+
+- **同じキーがぶつかったときは、利用者が付けた属性が勝つ。** 設定は、ファイルより後に書く利用者の意思である。
+- **規則どうしがぶつかったときは、上に書いた規則が勝つ。** 振り分けの規則の「上から順」と合わせる。
+- **そろえるのは、足し終えた後に1回だけである。** ファイルの中の属性も、利用者の属性も、同じ規則で同じ形になる。後の段は、そろえた後の値だけを見る。
+
+| 項目 | そろえ方 |
+| --- | --- |
+| 点を含むキー | 入れ子に展開する。`author.name: x` と `author: { name: x }` は同じ属性になる。展開した結果がぶつかるときは、その文書の属性をすべて捨てて警告する |
+| 日付 | YAML の日付と、日付に見える文字列は、UTC の日付にそろえる |
+| 長い文字列 | 1 KB を超える文字列は、保存するが、絞り込みの対象にしない |
+| 上限 | 1文書の属性の JSON は 64 KB、入れ子の深さは8、パスの数は256まで（値は案）。超えたときは、その文書の属性をすべて捨てて警告する |
+
+- **警告は、そのステップの記録（`stats`）に残す。** 文書は Snapshot に入る。
+
+### 6.4 例
+
+`manuals/pump.md` の frontmatter に `kind: 手引き` があり、6.2節の設定で取り込む。
+
+| ステップ | Snapshot に入るもの | RunLog にだけ残るもの |
+| --- | --- | --- |
+| `source.filesystem` | `FileEntry[]`：pump.md（属性は無し） | — |
+| `loader.text` → `collect` | `Document[]`：本文（frontmatter を除く）、`attributes`：`{ kind: 手引き }` | `Produced`：pump.md → 文書 |
+| `attributes` | `Document[]`：`attributes`：`{ kind: 手順書, department: 保全, corpus: 社内規程 }` | `Produced`：文書 → 文書 |
+
+`values` に `year: 2026` を足して流し直すと、`FileEntry[]` は変わらないので、走査の後のローダーは `Reused` になり、ファイルは読まない。動くのは `attributes` と、その後ろの段だけである。チャンクの本文は変わらないので、埋め込みは前の結果を引ける。
+
+## 7 モジュールの名前
 
 - **名前は `<役割>.<対象>.<ライブラリ>` にする。** 例：`loader.pdf.pdf_oxide`、`loader.ocr.oar_ocr`。
 - **ライブラリの名前は、そのライブラリが読むときだけ付ける。** 自前で読むもの（`loader.text`）や、外のコマンドに任せるもの（`loader.command`）には付けない。
@@ -157,7 +254,7 @@ source:
 - **新しい名前だけを使う。** 古い名前 `loader.pdf`、`loader.office`、`loader.ocr` は、`nest validate` が新しい名前を添えて誤りにする。
 - **ライブラリの版は、モジュールの版に含める。** ライブラリを上げたら、モジュールの版を上げる。`ProcessId` が変わり、読み直す。
 
-## 7 モジュールの一覧
+## 8 モジュールの一覧
 
 | モジュール | 型 | 既定の規則 | 規則を書いたときの使い道 |
 | --- | --- | --- | --- |
@@ -175,7 +272,7 @@ source:
 - `loader.text` は HTML を読まない。HTML は `loader.html.scraper` が読む。
 - PDF 専用の高度なローダーは、「細かく読み分けたいなら独自のローダーを作る」の最初の例である。図がグラフなら文章にする、といった読み方も、この位置で考える。
 
-## 8 ライブラリの一覧
+## 9 ライブラリの一覧
 
 | ライブラリ | 版 | 使うモジュール |
 | --- | --- | --- |
@@ -187,14 +284,32 @@ source:
 | LightOnOCR-3-1B | — | `loader.ocr.lightonocr` |
 | ort | =2.0.0-rc.13 | モデルを動かす土台 |
 
-## 9 未決事項と次に決めること
+## 10 今の実装
 
-- **`Document` の中身の形。** 変換の段と合わせて決める。
-- **画像の取り出しと解釈を分けるか。** OCR、グラフの説明、図の見出しなどを、取り込みでするか変換でするか。`Document` の形と合わせて決める。
+実証のために、`init` の形の設定の `source` を、新しい仕組みで流せるようにした。コードは `src/stages/extract/` にある。
+
+- **`nest source` だけが新しい仕組みで動く。** `nest build` の取り込みは、変換を移すまで前の仕組みのままである。保管はフレームワークの既定（`.knowledge-nest/nest.sqlite`）に置く。
+- **型は `Files` と `Documents` である。** `Files` の項目は `FileEntry`、`Documents` の項目は `Document` である。
+- **まだ実装していないもの。** `Document` の `origin`、`context`、`attributes`、frontmatter の読み取り、層の `attributes` のステップ。今の `Document` は `source`、`path`、`content` だけを持つ。
+- **ステップの並び。** `source.filesystem`、ローダーごとの `extract.select` とローダー、最後に `extract.collect` の順に並べる。ローダーは `loader.text#1` のように、書いた順の番号で区別する。
+- **既定の規則に入るローダー。** `match` を書かずに並べたローダーと、`loader.auto` があるときの組み込みのローダーである。`loader.auto` は、準備の要る OCR と、既定の規則を持たない `loader.command` を入れない。
+- **どのローダーにも振られなかったファイル。** `loader.auto` の `unsupported` に従う。`error` なら実行を止め、`skip` なら RunLog に `Failed`（`UNSUPPORTED`）を書く。`--skip-unsupported` は `skip` にする。`loader.auto` がなければ、書いた規則に合わないファイルは取り込まない。
+- **読めなかったファイル。** ローダーのステップが RunLog に `Failed`（`LOAD_FAILED`）を書き、実行は続ける。ローダーの `unsupported` は使わない。
+- **古い名前。** `nest source` は `loader.pdf`、`loader.office`、`loader.ocr` と、`loader.auto` の `ocr: loader.ocr` を、新しい名前を添えて誤りにする。`nest validate` と `nest build` は、前の仕組みを消すまで古い名前を受け付ける。
+- **源の名前は `docs` である。** 源が複数のときの名前の付け方は、11節の未決事項とあわせて決める。
+- **`loader.command` の版。** 計画を組むときに `version_command` を1回動かし、その版を引数に入れる。コマンドの版が変われば、`ProcessId` が変わり読み直す。
+- **フレームワークの変更。** 1つのファイルから複数の項目を作れるように、`Produced` を1つの入力に複数書けるようにした（[フレームワーク](framework.md) 8.4節）。
+
+## 11 未決事項と次に決めること
+
+- **画像の取り出しと解釈を分けるか。** OCR、グラフの説明、図の見出しなどを、取り込みでするか変換でするか。
 - **PDF 専用の高度なローダーの名前。**
 - **docling で PDF と画像を読むときの確かめ。** 日本語の OCR、固定している `ort` の版との食い違い、Windows でのビルド、速さ。モデル（1GB 弱）を手元に置く必要がある。
+- **PDF の文書情報や HTML の `meta` を属性にするか。** ローダーが `attributes` に入れて返せば、層は変えずに足せる。
+- **日付のそろえた後の形。** UTC の日付を JSON でどう書くか（ISO 8601 の文字列など）を、索引の段の絞り込みと合わせて決める。
+- **API から渡す属性。** ファイルではない源（別の `Source`）を作るときに合わせる。
 - **源が複数のとき。** 源ごとに1つの走査のステップにし、ローダーと `collect` はすべての `FileEntry` を受け取る案である。まだ確定していない。
 - **`FileEntry[]` にタグを付けるか。** 案として出したが、確定していない。
 - **設定に足すもの。** タグ、入力の指定、規則の適用範囲（`tag`、`from`、`apply` などの案）を、設定の方式を保ったまま足すか。
-- **どのローダーにも振られなかったファイル。** 今の `unsupported`（`error` か `skip`）を、RunLog の `Failed` とどう対応させるか。
-- **設定の検査。** `nest validate` で新しい名前を確かめ、古い名前に新しい名前を添える。
+- **設定の検査。** `nest validate` で、古い名前に新しい名前を添えて誤りにする。前の仕組みを消すときに合わせる。
+- **ファイルを並列に読むか。** 今は1つのローダーのファイルを順に読む。

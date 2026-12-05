@@ -314,6 +314,7 @@ fn recognize(
 pub fn parse(
     config: Option<&Lighton>,
     bytes: &[u8],
+    pages: crate::ocr::PdfPages,
     check: &dyn Fn() -> bool,
 ) -> Result<ConfigValue, String> {
     let mut recognize_page = |image: image::RgbImage| {
@@ -332,7 +333,7 @@ pub fn parse(
         ),
         ("lang".into(), ConfigValue::String("ja".into())),
     ]);
-    crate::ocr::read(bytes, check, &mut recognize_page, parser)
+    crate::ocr::read(bytes, pages, check, &mut recognize_page, parser)
 }
 
 #[cfg(test)]
