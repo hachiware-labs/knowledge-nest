@@ -40,7 +40,7 @@ PDF・OCR、ベクトル検索、回答生成は別の条件で計測します�
 
 ## 検索品質の基準
 
-`benches/retrieval.mjs` は、決まった文書と評価ケースで MCP・RAG の検索品質を測ります。検索の手法（[retrieval-techniques.md](retrieval-techniques.md)）を足すときは、ここで基準と比べます。
+`benches/retrieval.mjs` は、決まった文書と評価ケースで MCP・RAG の検索品質を測ります。検索の手法を足すときは、ここで基準と比べます。
 
 ```sh
 npm run build
@@ -58,7 +58,7 @@ node benches/retrieval.mjs benches/retrieval/hybrid.yaml candidate.yaml
 | `benches/retrieval/hybrid.yaml` | キーワード検索とベクトル検索を `fusion.rrf` で融合する。ruri-v3 の接頭辞（`検索文書: `、`検索クエリ: `）を付ける |
 | `benches/retrieval/vector.yaml` | `hybrid.yaml` からキーワード検索と融合を除いた、ベクトル検索だけの設定（2026年11月29日に追加）|
 
-**評価ケースの作り方。** 文書ごとに3〜8件、種類がおよそ同じ数になるように作りました。`lexical` 17件、`paraphrase` 35件、`identifier` 28件、`variant` 26件です。`variant` は、同義語や表記ゆれへの対策（[retrieval-techniques.md](retrieval-techniques.md) の9）を測るためのものです。文書は「索引」「文脈」「フォルダ」「埋め込み」「ユーザー」と書き、質問は「インデックス」「コンテキスト」「ディレクトリ」「エンベディング」「ユーザ」のように別の書き方をします。
+**評価ケースの作り方。** 文書ごとに3〜8件、種類がおよそ同じ数になるように作りました。`lexical` 17件、`paraphrase` 35件、`identifier` 28件、`variant` 26件です。`variant` は、同義語や表記ゆれへの対策を測るためのものです。文書は「索引」「文脈」「フォルダ」「埋め込み」「ユーザー」と書き、質問は「インデックス」「コンテキスト」「ディレクトリ」「エンベディング」「ユーザ」のように別の書き方をします。
 
 - `eval-data generate` を `qwen3:4b` で試しましたが、使えませんでした。質問の多くは文書の文の写しか見出しで、種類はほぼすべて `lexical` でした。`variant` と `paraphrase` は作れませんでした。
 - そこで、ケースはエージェント（Claude）が文書を読んで書き、別のエージェントが確認しました（`input_by: agent`、`reviewed_by.type: agent`）。

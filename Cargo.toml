@@ -68,6 +68,13 @@ walkdir = "2"
 yaml-rust2 = { version = "0.13.0", default-features = false }
 # The DevTools protocol of the Chrome or Edge that Wiki and PARA open web pages in (spec 14.5).
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The PostgreSQL driver of the framework (docs/framework.md, 4.1), with TLS by rustls and the
+# Mozilla roots when the URL asks for it. bytes is the buffer its values are written to.
+postgres = { version = "0.19", features = ["with-serde_json-1"] }
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+bytes = "1"
 
 # Whether the process that queued Wiki work still runs, as process.kill(pid, 0) tells.
 [target.'cfg(windows)'.dependencies]

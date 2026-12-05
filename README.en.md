@@ -192,13 +192,13 @@ Pages without an English version are in Japanese.
 | Get started | [Getting started](docs/getting-started.en.md) (from what you want to do to each introduction). To try all four at once, [Start with the sample](docs/quickstart.md) |
 | Let Claude look things up, or have an app answer | [MCP](docs/start-mcp.en.md) · [RAG](docs/start-rag.en.md) · [Starting MCP and RAG](docs/mcp.md) |
 | Build a knowledge base, or sort documents and notes | [Wiki](docs/start-wiki.en.md) · [PARA](docs/start-para.en.md) · [Using Wiki and PARA](docs/wiki.md) |
-| Improve search by numbers | [Improve search by numbers](docs/guide.en.md) · [Evaluation and dictionary](docs/evaluation.md) · [Agents and trials](docs/agents.md) · [Techniques that could raise accuracy](docs/retrieval-techniques.md) |
+| Improve search by numbers | [Improve search by numbers](docs/guide.en.md) · [Evaluation and dictionary](docs/evaluation.md) · [Agents and trials](docs/agents.md) |
 | Use it from other machines | [Choose what to serve and whom to let in](docs/serve.en.md) |
 | Compare the four forms, and other tools | [How the four forms differ](docs/forms.en.md) · [Where Knowledge-Nest fits](docs/comparison.md) · [Benchmarks](docs/benchmarks.md) |
 | Look up commands and settings | [CLI](docs/cli.md) · [Modules](docs/modules.md) · [KnowledgeNestfile defaults](docs/config.md) · [Troubleshooting](docs/troubleshooting.md) |
 | Embed in Node.js | [Node.js API](docs/api.md) |
-| Understand how it works | [Builds and evaluation](docs/concepts.md) · [Data management design](docs/data-management.md) · [Architecture](docs/architecture.md) · [PDF extraction](docs/pdf-extraction.md) · [Design specification](docs/knowledge-nest-spec.md) |
-| Develop and operate | [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Acceptance checks](docs/acceptance.md) |
+| Understand how it works | [Builds and evaluation](docs/concepts.md) · [Framework: storage, flow and records](docs/framework.md) (Japanese) |
+| Develop and operate | [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) |
 | Licenses and notices | [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) |
 
 ## Development
@@ -220,7 +220,7 @@ npm run bench -- 1000 300
 - This is a development version, 0.5.0. Commands and configuration may change.
 - `knowledge-nest` is a placeholder package name. Publishing to npm is being prepared. The license is MIT.
 - Tested environments: Windows x64, Linux x64 (glibc), and macOS arm64 and x64.
-- The versioned store and its commands (`list`, `results`, `optimize`, `release`) are being implemented on the `data-management` branch. A command picks its mechanism by the form of the configuration file it reads.
+- Storage, flow and records are moving to the [new framework](docs/framework.md), stage by stage: ingestion, transformation, indexing, then search. A command picks its mechanism by the form of the configuration file it reads.
 
 | | New form (sections written as lists of steps) | The form `init` writes (`modules:` and `use:`) |
 |---|---|---|

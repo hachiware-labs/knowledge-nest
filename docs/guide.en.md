@@ -375,7 +375,7 @@ These are not in the new flow yet. Use the configuration that `nest init` writes
 | Vector search, hybrid search, reranking | Embedding settings with `index.vector` and `fusion.rrf`. [MCP and RAG](mcp.md) · [Modules](modules.md) |
 | User dictionary | `dictionary suggest` and `dictionary add`. [Evaluation and dictionary](evaluation.md) |
 | Generate and review questions | `eval-data generate` and `eval-data review`. [Evaluation and dictionary](evaluation.md) |
-| PDF, Office, HTML, OCR | `loader.auto` and `nest add ocr`. [PDF extraction](pdf-extraction.md) |
+| PDF, Office, HTML, OCR | `loader.auto` and `nest add ocr` |
 | Answer with `ask` and `/v1/responses` | `ask`, and `responses` of `serve`. [MCP and RAG](mcp.md) |
 | Tuning with an agent | [Agents and trials](agents.md) |
 

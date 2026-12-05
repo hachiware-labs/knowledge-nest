@@ -190,13 +190,13 @@ nest --help
 | 初めて使う | [入門](docs/getting-started.md)（やりたいことから各入門へ）。4つを一度に試すなら [サンプル資料で始める](docs/quickstart.md) |
 | Claude に調べさせる・アプリに答えさせる | [MCP 入門](docs/start-mcp.md) · [RAG 入門](docs/start-rag.md) · [MCP と RAG の起動](docs/mcp.md) |
 | ナレッジベースを作る・資料とメモを整理する | [Wiki 入門](docs/start-wiki.md) · [PARA 入門](docs/start-para.md) · [Wiki・PARA の使い方](docs/wiki.md) |
-| 検索を数字で良くする | [検索を数字で良くする](docs/guide.md) · [検索評価とユーザー辞書](docs/evaluation.md) · [エージェントと試行する](docs/agents.md) · [精度を上げる手法の候補](docs/retrieval-techniques.md) |
+| 検索を数字で良くする | [検索を数字で良くする](docs/guide.md) · [検索評価とユーザー辞書](docs/evaluation.md) · [エージェントと試行する](docs/agents.md) |
 | ほかのマシンから使わせる | [提供する入口と、接続を許す相手を決める](docs/serve.md) |
 | 4つの形とほかの道具を比べる | [4つの形の違い](docs/forms.md) · [Knowledge-Nest が向いている構成](docs/comparison.md) · [ベンチマーク](docs/benchmarks.md) |
 | コマンドや設定を調べる | [CLI](docs/cli.md) · [モジュール](docs/modules.md) · [KnowledgeNestfile の既定値](docs/config.md) · [困ったときは](docs/troubleshooting.md) |
 | Node.js に組み込む | [Node.js API](docs/api.md) |
-| 仕組みを知る | [ビルドと評価の関係](docs/concepts.md) · [データ管理システム](docs/data-management.md) · [実装構成](docs/architecture.md) · [PDF の抽出](docs/pdf-extraction.md) · [設計仕様](docs/knowledge-nest-spec.md) |
-| 開発・運用を確認する | [開発と変更の確認](CONTRIBUTING.md) · [変更履歴](CHANGELOG.md) · [セキュリティ](SECURITY.md) · [受け入れ確認](docs/acceptance.md) |
+| 仕組みを知る | [ビルドと評価の関係](docs/concepts.md) · [フレームワーク：保管、流し方、記録](docs/framework.md) |
+| 開発・運用を確認する | [開発と変更の確認](CONTRIBUTING.md) · [変更履歴](CHANGELOG.md) · [セキュリティ](SECURITY.md) |
 | ライセンスと通知を調べる | [本体のライセンス状況](LICENSE) · [第三者の通知](THIRD_PARTY_NOTICES.md) |
 
 ## 開発
@@ -218,7 +218,7 @@ npm run bench -- 1000 300
 - バージョン 0.5.0 の開発版です。コマンドや設定の形は変わる可能性があります。
 - `knowledge-nest` は仮のパッケージ名です。npm への公開は準備中です。本体のライセンスは MIT です。
 - 動作を確認している環境は、Windows x64、Linux x64（glibc）、macOS arm64 と x64 です。
-- 版の保管と、それを使うコマンド（`list`、`results`、`optimize`、`release`）は `data-management` ブランチで実装中です。コマンドは、読む設定ファイルの形で仕組みを選びます。
+- 保管、流し方、記録の仕組みを [新しいフレームワーク](docs/framework.md) に移しています。取り込み、変換、索引、検索の順に、段ごとに移します。コマンドは、読む設定ファイルの形で仕組みを選びます。
 
 | | 新しい形（段階ごとの並びで書く設定） | `init` が作る形（`modules:` と `use:`） |
 |---|---|---|

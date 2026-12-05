@@ -373,7 +373,7 @@ extract:
 | ベクトル検索、ハイブリッド検索、リランク | 埋め込みの設定と `index.vector`、`fusion.rrf`。[MCP と RAG](mcp.md) · [モジュール](modules.md) |
 | ユーザー辞書 | `dictionary suggest` と `dictionary add`。[検索評価とユーザー辞書](evaluation.md) |
 | 質問の自動生成と確認 | `eval-data generate` と `eval-data review`。[検索評価とユーザー辞書](evaluation.md) |
-| PDF、Office、HTML、OCR | `loader.auto` と `nest add ocr`。[PDF の抽出](pdf-extraction.md) |
+| PDF、Office、HTML、OCR | `loader.auto` と `nest add ocr` |
 | 答えを返す `ask` と `/v1/responses` | `ask` と、`serve` の `responses`。[MCP と RAG](mcp.md) |
 | エージェントとの調整 | [エージェントと試行する](agents.md) |
 

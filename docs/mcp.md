@@ -20,7 +20,7 @@ nest serve --print-config
 
 `build` は `source → transform → index` を実行します。各段階は同名のコマンドでも実行できます。チャンクの長さを変更するには `chunk.length` の `with.size` と `with.overlap` を編集します。`nest build --from transform` で保存済みの抽出結果から再開できます。 [KnowledgeNestfile の設定と既定値](config.md)
 
-`nest build --dry-run` で変更された文書を確認できます。候補設定の試行は `nest build --from transform --config candidate.yaml --tag trial` で作り、`nest search "手順" --build trial` で確認できます。採用には `nest release trial` を実行して MCP を再起動します。入力の版を試行間でそろえる場合は `--input <build>` を指定します。[試行と採用](knowledge-nest-spec.md#11-試行採用外部エージェントによる最適化)
+`nest build --dry-run` で変更された文書を確認できます。候補設定の試行は `nest build --from transform --config candidate.yaml --tag trial` で作り、`nest search "手順" --build trial` で確認できます。採用には `nest release trial` を実行して MCP を再起動します。入力の版を試行間でそろえる場合は `--input <build>` を指定します。
 
 ### 以前の init rag プロジェクトを移行する
 
@@ -62,13 +62,13 @@ HTTP の登録用 URL を出力するには、`mcp` エンドポイントと固�
 
 件数、文脈予算、対象ソースの上書きはその要求にだけ適用されます。CLI では `--limit`、`--budget-chars`、`--source-id`、HTTP と MCP では `limit`、`budget_chars`、`source_ids` を指定します。応答の `search_config_id` は実効設定を表し、`warnings` に上書きが記録されます。
 
-`ask --json` の `data` と `POST /v1/responses` は Responses API 形式です。HTTP の `input` は質問文字列、または最後のユーザーメッセージを含むメッセージ配列を受け付けます。回答の引用は `output[].content[].annotations`、引用した版と原文上の範囲は `knowledge_nest_citations`、ビルドと検索設定の ID は `metadata` に入ります。引用した本文が裏付けないとして答えから外したモデルの文があれば、その文と理由が `knowledge_nest_rejected` に入ります。 [答えの確かめ方](start-rag.md#しくみ)設定と異なる `model`、ストリーミング、ツール呼び出し、過去の応答の引き継ぎなどを指定した要求は HTTP 400 を返します。[応答形式](knowledge-nest-spec.md#27-search-と-ask-の返却形式種別-rag-の-serve)
+`ask --json` の `data` と `POST /v1/responses` は Responses API 形式です。HTTP の `input` は質問文字列、または最後のユーザーメッセージを含むメッセージ配列を受け付けます。回答の引用は `output[].content[].annotations`、引用した版と原文上の範囲は `knowledge_nest_citations`、ビルドと検索設定の ID は `metadata` に入ります。引用した本文が裏付けないとして答えから外したモデルの文があれば、その文と理由が `knowledge_nest_rejected` に入ります。 [答えの確かめ方](start-rag.md#しくみ) 設定と異なる `model`、ストリーミング、ツール呼び出し、過去の応答の引き継ぎなどを指定した要求は HTTP 400 を返します。
 
 ## HTTP の接続制限
 
 `serve.access.allowed_hosts` と `serve.access.allowed_origins` で宛先とブラウザの送信元を制限します。`serve.access.allowed_clients` に `192.168.11.0/24` のような範囲を書くと、その範囲とサーバーのマシン自身からの接続だけを受け付けます。ループバックの外で待ち受けるには、`allowed_clients` を家や職場のネットワークの範囲だけにするか、`serve.access.auth.type` を `token` にし、`token_env` に指定した環境変数へトークンを入れます。クライアントは `Authorization: Bearer <token>` を送ります。Wiki/PARA の画面は Basic 認証にも対応し、ユーザー名は `knowledge-nest`、パスワードは同じトークンです。
 
-`serve.limits` の既定は、リクエスト本文 1 MiB、タイムアウト 120 秒、同時要求 8 件です。`--host` と `--port` は起動時だけ上書きできます。ポートが使用中の場合は終了コード 1 を返します。`serve` の設定変更によってビルド ID や検索設定 ID は変わりません。[設定の例とコマンド](serve.md) · [接続制限の仕様](knowledge-nest-spec.md#275-serve-の設定項目)
+`serve.limits` の既定は、リクエスト本文 1 MiB、タイムアウト 120 秒、同時要求 8 件です。`--host` と `--port` は起動時だけ上書きできます。ポートが使用中の場合は終了コード 1 を返します。`serve` の設定変更によってビルド ID や検索設定 ID は変わりません。[設定の例とコマンド](serve.md)
 
 ## 初期化時にモデルを選ぶ
 
@@ -100,7 +100,7 @@ nest init rag ./rag
 
 `--source` を省くと、MCP と RAG はどちらも `./docs` を入力にします。グローバル設定にモデルと OCR を登録していない状態で生成される YAML の全文は、設定リファレンスにあります。 [KnowledgeNestfile の設定と既定値](config.md)
 
-スキャン資料を取り込むプロジェクトでは、初期化時に `--ocr` を指定できます。続けて作るプロジェクトで毎回有効にするには `nest config set ocr` を使います。 [OCR の初期化設定](knowledge-nest-spec.md#初期化時の-ocr-指定)
+スキャン資料を取り込むプロジェクトでは、初期化時に `--ocr` を指定できます。続けて作るプロジェクトで毎回有効にするには `nest config set ocr` を使います。
 
 ## 日本語検索とユーザー辞書
 

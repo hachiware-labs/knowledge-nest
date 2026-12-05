@@ -11,6 +11,7 @@ mod evidence_match;
 mod excerpt;
 mod explore;
 pub mod extract;
+pub mod framework;
 pub mod glob;
 pub mod index;
 mod japanese;

@@ -102,4 +102,4 @@ nest serve
 
 `serve` が決めるのは、受ける側の接続だけです。モデルへの接続先は `models` の `base_url`（既定はローカルの Ollama）で決まります。取り込む Web のアドレスを許可したり制限したりする設定はありません。
 
-[HTTP の接続制限](mcp.md#http-の接続制限) · [serve の設定項目の仕様](knowledge-nest-spec.md#275-serve-の設定項目) · [設定ファイルの全文](config.md)
+[HTTP の接続制限](mcp.md#http-の接続制限) · [設定ファイルの全文](config.md)

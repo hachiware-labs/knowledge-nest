@@ -102,4 +102,4 @@ nest serve
 
 `serve` decides only which connections come in. Where models are reached is `base_url` in `models` (a local Ollama by default). There is no setting that allows or limits the web addresses to take documents from.
 
-[HTTP limits](mcp.md#http-の接続制限) · [Spec of the serve settings](knowledge-nest-spec.md#275-serve-の設定項目) · [Full configuration files](config.md) (Japanese)
+[HTTP limits](mcp.md#http-の接続制限) · [Full configuration files](config.md) (Japanese)
