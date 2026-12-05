@@ -195,7 +195,7 @@ nest --help
 | 4つの形とほかの道具を比べる | [4つの形の違い](docs/forms.md) · [Knowledge-Nest が向いている構成](docs/comparison.md) · [ベンチマーク](docs/benchmarks.md) |
 | コマンドや設定を調べる | [CLI](docs/cli.md) · [モジュール](docs/modules.md) · [KnowledgeNestfile の既定値](docs/config.md) · [困ったときは](docs/troubleshooting.md) |
 | Node.js に組み込む | [Node.js API](docs/api.md) |
-| 仕組みを知る | [ビルドと評価の関係](docs/concepts.md) · [フレームワーク：保管、流し方、記録](docs/framework.md) · [取り込みの層](docs/extract.md) · [変換の層](docs/transform.md) |
+| 仕組みを知る | [ビルドと評価の関係](docs/concepts.md) · [フレームワーク：保管、流し方、記録](docs/framework.md) · [取り込みの層](docs/extract.md) · [変換の層](docs/transform.md) · [索引の層](docs/index.md) |
 | 開発・運用を確認する | [開発と変更の確認](CONTRIBUTING.md) · [変更履歴](CHANGELOG.md) · [セキュリティ](SECURITY.md) |
 | ライセンスと通知を調べる | [本体のライセンス状況](LICENSE) · [第三者の通知](THIRD_PARTY_NOTICES.md) |
 
