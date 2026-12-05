@@ -11,7 +11,7 @@ Knowledge-Nest が作るものは、どれも同じ仕組みで保管し、同�
 | 定める | DB の層、ObjectStore、型、SnapshotStore、RunLog、モジュールとエンジンの流し方、正しさの守り方、保管の設定 |
 | 定めない | 取り込み、変換、索引、検索の各段で、何をどの型で作るか。流れに沿って、取り込み → 変換 → 索引 → 検索 の順に、別の文書で決める（取り込みは [extract.md](extract.md)、変換は [transform.md](transform.md)） |
 
-- **CLI と設定ファイルの方式は変えない。** 利用者が触れるのは、今までどおり `nest` のコマンドと `KnowledgeNestfile.yaml`（段ごとの区切りに `use` と `with` でモジュールを並べる形）である。変わるのは、その後ろの仕組みだけである。足すのは、保管を選ぶ省略できる区切り `storage`（11節）だけで、書かなければ今までどおり手元の SQLite に置く。
+- **CLI と設定ファイルの方式は変えない。** 利用者が触れるのは、今までどおり `nest` のコマンドと `KnowledgeNestfile.yaml`（段ごとの区切りに `use` と `with` でモジュールを並べる形）である。変わるのは、その後ろの仕組みだけである。足すのは、名前の範囲を決める `project` と、保管を選ぶ区切り `storage`（11節）だけである。どちらも省略でき、書かなければフォルダの名前を使い、手元の SQLite に置く。
 - **差し替えられる層を先に決める。** どの層も共通のインターフェースの後ろに実装を置く。DB は SQLite と PostgreSQL を同じインターフェースで扱う。
 - **保管したデータは互換性を持たない。** 今の `state.sqlite` と `corpus.sqlite` を使うコードは、流れごとに新しい仕組みへ移し、移した段から消す。移すまでは、今のコマンドは今の保管で動く。古い保管のデータは移さず、作り直す。
 - **計画は設定ファイルから組む。** エンジンが流す計画（9.2節）は、`KnowledgeNestfile.yaml` の段とモジュールから組み立てる。どの段のモジュールが、どのステップと型になるかは、各段の文書で決める。
@@ -347,10 +347,11 @@ pub enum Entry {
 
 ### 8.5 名前（Named）
 
-タグとリリース名は、RunLog の `Named` として持つ。
+タグ、段の名前、リリース名は、RunLog の `Named` として持つ。
 
 ```rust
-pub enum NameSpace { Tag { type_name: String }, Release }
+pub struct NameSpace { pub project: String, pub kind: NameKind }
+pub enum NameKind { Tag { type_name: String }, Release }
 pub struct Named {
     pub space: NameSpace,
     pub name: String,
@@ -361,6 +362,9 @@ pub struct Named {
 }
 ```
 
+- **名前は、プロジェクトの中で決まる。** (プロジェクト, 型, 名前) から Snapshot が1つ決まる。リリース名は (プロジェクト, 名前) である。1つの DB を複数のプロジェクトで分け合っても、名前はぶつからない。Snapshot とオブジェクトはプロジェクトを持たないので、同じ中身は分け合う。
+- **プロジェクトの名前は、設定の `project` で決める**（11節）。
+- **段の名前は、段がつける予約の名前である。** 段は、実行が成功したとき、決まった名前を自分の出力に動かす。どの名前を予約するかは、段の文書が決める（[取り込みの層](extract.md) 10節、[変換の層](transform.md) 7節）。利用者は `--tag` で予約の名前をつけられない。
 - **名前を動かすたびに、行を1つ足す。** 書き換えない。名前の付け替えの履歴は `name_history` で分かる。
 - **`move_name` は条件つきである。** 呼ぶ側が見た通し番号（`expected`）の次の番号で書く。ほかの実行が先に動かしていれば、一意制約にぶつかり、`Conflict` を返す。
 
@@ -471,7 +475,7 @@ pub struct PlannedStep {
    3. 引けなければ、モジュールを呼ぶ。返った型が予定の型を満たすかを確かめ、記録を書き切ってから、一覧のオブジェクトと Snapshot を作り、ステップを終える。
    4. 失敗したら、ステップと実行を `Failed` で終えて止める。
 5. 実行を `Succeeded` で終える。
-6. タグのついたステップの出力に、名前を動かす。名前空間は出力の型の名前である。ほかの実行と競ったときは、見直して数回やり直す。
+6. タグのついたステップの出力に、名前を動かす。名前空間は、設定のプロジェクトと、出力の型の名前である。段の名前（8.5節）も、ここで同じように動かす。ほかの実行と競ったときは、見直して数回やり直す。
 
 - **止まった実行の続きは、次の実行が拾う。** 終わったステップはキーで引けるので `Reused` になる。途中のステップも、`Produced` に残った項目は `reuse` で引けるので、続きから進む。
 
@@ -483,16 +487,17 @@ pub struct PlannedStep {
 2. **一意制約。**
    - Snapshot の (型, 一覧)：同じ Snapshot は1つになる。
    - `Produced` の (ステップ, 入力)：記録の書き直しは1つになる。
-   - `Named` の (名前空間, 名前, 通し番号)：名前を動かす競争は、片方が `Conflict` になる。
+   - `Named` の (プロジェクト, 名前空間, 名前, 通し番号)：名前を動かす競争は、片方が `Conflict` になる。
    - ObjectStore のハッシュ：同じバイト列は1つになる。
 3. **生存の知らせ。** 止まった実行を見分ける。
 4. **開始時の確かめ。** 同じコマンドの生きている実行があれば止める。これは確かめるだけで、保証ではない。保証が要る操作は、2の一意制約で守る。
 
 ## 11 設定
 
-`KnowledgeNestfile.yaml` の `storage` で選ぶ。ほかの区切りと同じく `use` で実装を選ぶ。区切りごと省いてよい。
+`KnowledgeNestfile.yaml` の `project` で名前の範囲を、`storage` で保管を決める。どちらも省いてよい。
 
 ```yaml
+project: plant-maintenance                 # 名前の範囲（既定は設定ファイルのあるフォルダの名前）
 storage:
   database:
     use: postgres                          # sqlite（既定）か postgres
@@ -502,6 +507,8 @@ storage:
     use: database                          # 今は database だけ
 ```
 
+- **`project` は、名前（8.5節）の範囲である。** 書かなければ、設定ファイルのあるフォルダの名前を使う。1つの DB を複数のプロジェクトで分け合うとき、とくに PostgreSQL を共有するときは、ぶつからない名前を書く。フォルダの名前を変えても名前を引き継ぎたいときも書く。
+- `storage` は、ほかの区切りと同じく `use` で実装を選ぶ。区切りごと省いてよい。
 - `sqlite` の既定の置き場所は `.knowledge-nest/nest.sqlite` である。`path` で変えられる。
 - 接続先の URL は、設定ファイルに直接書かせない。パスワードを含むためである。API キーを `api_key_env` で渡すのと同じ考え方である。
 - `nest validate` は、ほかの区切りと同じように `storage` を確かめる。この確かめは、最初の段を新しい仕組みに移すときに `config_check` に足す。
@@ -521,7 +528,7 @@ storage:
 | | `observed(step, source, name, size, modified, object, recorded_at)` | `(source, name)` |
 | | `failures(step, name, code, message)` | `step` |
 | | `purged(run, object, purged_at)` | `object` |
-| | `names(space, name, seq, snapshot, run, moved_at)` | `(space, name, seq)` |
+| | `names(project, space, name, seq, snapshot, run, moved_at)` | `(project, space, name, seq)` |
 
 ## 13 試験
 
@@ -538,6 +545,7 @@ cargo test --lib framework
 ## 14 未決事項と次に決めること
 
 - **流れの各段。** 取り込み、変換、索引、検索の順に、型とモジュールを決める。取り込みは [取り込みの層](extract.md)、変換は [変換の層](transform.md) で決めた。索引と検索の層（実装の選び方、`Slot` と絞り込み）は、索引の段で決める。
+- **名前のプロジェクトと段の名前の実装。** 8.5節のプロジェクトと段の名前は、まだ実装していない。今の `NameSpace` は型の名前とリリースだけを持つ。取り込みの段の残りと合わせて足す。
 - **大きなオブジェクト。** 索引のファイルなど、大きなバイト列を ObjectStore に置くときに、まとめて読み書きせずに流す操作が要るかもしれない。
 - **保管どうしの移行。** 移す先が振った ID への付け替え表を作り、Snapshot の一覧、記録、`StepKey` を書き直す。
 - **回収と完全な削除。** 名前とステップから辿れないオブジェクトと Snapshot を消す手順。

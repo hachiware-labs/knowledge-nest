@@ -8,7 +8,7 @@
 
 | 範囲 | 内容 |
 | --- | --- |
-| 定める | 層のインターフェース（`Transformer`）、`Document` の `origin`、`context`、`attributes` の変換での扱い、項目ごとの再利用の鍵、今のモジュールとの対応 |
+| 定める | 層のインターフェース（`Transformer`）、`Document` の `origin`、`context`、`attributes` の変換での扱い、項目ごとの再利用の鍵、今のモジュールとの対応、段の名前と入力 |
 | 定めない | 個々のモジュールが、どう正規化し、どう分けるか |
 
 - **層のインターフェースは、入るデータと出るデータだけで決める。**
@@ -17,7 +17,7 @@
 ## 2 流れ
 
 ```
- Snapshot（Documents）  ← 取り込みの最後（attributes）の出力
+ Snapshot（Documents）  ← 取り込みの最後（attributes）の出力。段の名前 source が指す（7節）
  Transformer（モジュール）  書いた順に1つずつ
  → Snapshot（Documents）
 ```
@@ -123,9 +123,31 @@ Transformer: Document（と、要るなら取り込んだ Document）→ 0個以
 - **`chunk.context` のモデルの説明も、`Produced` で前の結果を引く。** 今の「説明は入力ごとに保存し、同じ入力では再び問い合わせない」と同じことを、4.1節の鍵で行う。
 - **`chunk.context` を分割より前に置いてもよい。** 付けた `context` は、分割したどのチャンクにも写る（3.2節）。
 
-## 7 未決事項と次に決めること
+## 7 段の名前と入力
 
-- **`nest transform` が取り込みの Snapshot をどう見つけるか。** `nest build` は1つの計画で流すので、前のステップを入力にすればよい。`nest transform` だけを流すときは、タグなどの名前で取り込みの出力を指す必要がある。
+変換の入力と出力は、段の名前で指す（[フレームワーク](framework.md) 8.5節、[取り込みの層](extract.md) 10節）。
+
+| 段の名前 | 型 | 指す Snapshot |
+| --- | --- | --- |
+| `transform` | `Documents` | 最後に変換したときの、最後のモジュールの出力 |
+
+- **`nest transform` は、段の名前 `source` が指す `Documents` を入力にする。** 走査はしない。ファイルが変わっていても、取り込み直すまでは前に取り込んだものを変換する。`source` がなければ、先に `nest source` を流すよう示して止める。
+- **`nest build` は、走査から1つの計画で流す。** 変換の最初のモジュールは、同じ計画の取り込みの最後のステップを入力にする。成功したら `files`、`source`、`transform` をまとめて動かす。
+- **成功した実行だけが、`transform` を動かす。** 名前を動かす決まり（プロジェクトの設定ファイルで流した実行だけ、`--tag` には使えない）は、取り込みと同じである。
+- **別の入力で試すときは、今までどおり `nest build --from transform --input <build>` を使う。** `nest transform` に入力を選ぶ引数は足さない。CLI の方式を変えないためである。`--input` のビルドを、新しい仕組みでどの Snapshot として読むかは、8節の未決事項である。
+
+例：`source` が `Documents` #9 を指している。
+
+| 操作 | 入力 | Snapshot に入るもの | RunLog にだけ残るもの |
+| --- | --- | --- | --- |
+| `nest transform` | #9（`source`） | 各モジュールの `Documents`。最後は #12 | ステップ、`Produced`、名前 `transform` → #12 |
+| ファイルを書き換えて `nest transform` | #9（取り込み直していないので同じ） | なし（どのステップも `Reused`） | ステップ（`Reused`） |
+| `nest build` | 走査から | `Files` #13、`Documents` #15、変換の `Documents` #18 | 名前 `files` → #13、`source` → #15、`transform` → #18 |
+
+## 8 未決事項と次に決めること
+
+- **`--input <build>` の読み方。** 今のビルドの ID とタグを、新しい仕組みでは Snapshot の番号とタグ（`Named`）として読む案である。`--from transform` のときに、どの型の Snapshot を指すかとあわせて決める。
+- **段の名前の実装。** `transform` の名前と、`nest transform` が `source` を入力にすることは、まだ実装していない。`nest transform` は今、前の仕組みで動く。
 - **索引の前に分けることを型で縛るか。** 今は縛らない（3節）。
 - **`chunk.semantic` の埋め込みと、索引の埋め込みの再利用。** 同じモデルで同じ本文を埋め込むなら、結果を分け合えるかを、索引の段で決める。
 - **画像や図の解釈を、取り込みでするか変換でするか。** 取り込みの層の未決事項と合わせて決める。
