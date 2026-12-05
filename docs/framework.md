@@ -307,8 +307,8 @@ pub struct StepEnd {
 
 | 値 | 決め方 |
 | --- | --- |
-| `ProcessId` | モジュールの名前、版、引数の正規の JSON の BLAKE3。同じ処理なら、ステップが違っても同じ値になる |
-| `StepKey` | `ProcessId` と入力の Snapshot の ID の並びの BLAKE3。外から読むモジュールのステップは持たない |
+| `ProcessId` | モジュールの名前、版、`process_args`（9.1節）が返す引数の正規の JSON の BLAKE3。同じ処理なら、ステップが違っても同じ値になる |
+| `StepKey` | `ProcessId` と、引数の全体の正規の JSON と、入力の Snapshot の ID の並びの BLAKE3。外から読むモジュールのステップは持たない |
 
 | `Outcome` | 意味 |
 | --- | --- |
@@ -365,7 +365,7 @@ pub struct Named {
 
 - **名前は、プロジェクトの中で決まる。** (プロジェクト, 型, 名前) から Snapshot が1つ決まる。リリース名は (プロジェクト, 名前) である。1つの DB を複数のプロジェクトで分け合っても、名前はぶつからない。Snapshot とオブジェクトはプロジェクトを持たないので、同じ中身は分け合う。
 - **プロジェクトの名前は、設定の `project` で決める**（11節）。
-- **ステージの名前は、ステージがつける予約の名前である。** ステージは、実行が成功したとき、決まった名前を自分の出力に動かす。どの名前を予約するかは、ステージの文書が決める（[取り込みの層](extract.md) 10節、[変換の層](transform.md) 7節）。利用者は `--tag` で予約の名前をつけられない。
+- **ステージの名前は、ステージがつける予約の名前である。** ステージは、実行が成功したとき、決まった名前を自分の出力に動かす。どの名前を予約するかは、ステージの文書が決める（[取り込みの層](extract.md) 10節、[変換の層](transform.md) 8節）。利用者は `--tag` で予約の名前をつけられない。
 - **名前を動かすたびに、行を1つ足す。** 書き換えない。名前の付け替えの履歴は `name_history` で分かる。
 - **`move_name` は条件つきである。** 呼ぶ側が見た通し番号（`expected`）の次の番号で書く。ほかの実行が先に動かしていれば、一意制約にぶつかり、`Conflict` を返す。
 
@@ -414,6 +414,8 @@ pub trait StepModule: Send + Sync {
     fn version(&self) -> &str;
     /// 外の世界（フォルダなど）を読むか。読むステップはキーを持たず、丸ごとの再利用をしない。
     fn external(&self) -> bool { false }
+    /// ProcessId に入れる引数。既定は引数の全体。
+    fn process_args(&self, args: &serde_json::Value) -> serde_json::Value { args.clone() }
     fn output_type(&self, inputs: &[&Type], args: &serde_json::Value) -> Result<Type, StepError>;
     fn run(&self, inputs: &[Snapshot], args: &serde_json::Value, cx: &mut StepContext) -> Result<StepOutput, StepError>;
 }
@@ -428,6 +430,7 @@ pub struct StepOutput {
 ```
 
 - **前のステージのデータは、Snapshot で渡す。** Snapshot は型と一覧を持つので、受け取った側は型を確かめて中身を読める。
+- **項目の作り方に関わらない引数は、`ProcessId` から外せる。** 例えば、変換のモジュールの `match` である（[変換の層](transform.md) 5節）。`match` は、どの文書を対象にするかを決めるだけで、1つの文書から何を作るかは変えない。`ProcessId` から外すと、`match` を書き換えても、対象のままの項目は `Produced` で前の結果を引ける。引数の全体は `StepKey` に入るので、ステップを丸ごと再利用して、対象が変わったことを見落とすことはない。
 - **モジュールは Snapshot を作らない。** 項目を返すだけで、一覧のオブジェクトと Snapshot はエンジンが作る。書く順序（10節）をエンジン1か所で守るためである。
 - **`StepError` は `code` と `message` を持つ。** 型が合わないときの `code` は `TYPE_MISMATCH` である。
 
@@ -547,6 +550,7 @@ cargo test --lib framework
 
 - **流れの各ステージ。** 取り込み、変換、索引、検索の順に、型とモジュールを決める。取り込みは [取り込みの層](extract.md)、変換は [変換の層](transform.md) で決めた。索引と検索の層（実装の選び方、`Slot` と絞り込み）は、索引のステージで決める。
 - **名前のプロジェクトとステージの名前の実装。** 8.5節のプロジェクトとステージの名前は、まだ実装していない。今の `NameSpace` は型の名前とリリースだけを持つ。取り込みのステージの残りと合わせて足す。
+- **`process_args` の実装。** 9.1節の `process_args` と、引数の全体を入れる `StepKey` は、まだ実装していない。今は `ProcessId` に引数の全体を入れ、`StepKey` は `ProcessId` と入力から作る。変換のステージを移すときに足す。
 - **大きなオブジェクト。** 索引のファイルなど、大きなバイト列を ObjectStore に置くときに、まとめて読み書きせずに流す操作が要るかもしれない。
 - **保管どうしの移行。** 移す先が振った ID への付け替え表を作り、Snapshot の一覧、記録、`StepKey` を書き直す。
 - **回収と完全な削除。** 名前とステップから辿れないオブジェクトと Snapshot を消す手順。

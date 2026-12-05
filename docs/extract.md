@@ -70,9 +70,9 @@ pub struct Document {
 }
 
 pub struct Content {
-    pub format: String,             // markdown か text
+    pub format: String,             // markdown、text、code
     pub text: String,
-    pub locations: Option<Value>,   // ページ、行、枠など、読み取った構造
+    pub locations: Option<Value>,   // ページ、行、枠など、読み取った構造。変換の出力は持たない
 }
 ```
 
@@ -266,10 +266,13 @@ source:
 | `loader.ocr.oar_ocr` | `Loader`（Document） | 画像 | PDF：全ページを画像にして OCR する |
 | `loader.ocr.lightonocr` | `Loader`（Document） | 画像 | PDF：全ページを画像にして OCR する |
 | PDF 専用の高度なローダー（名前は未定） | `Loader`（Document） | — | ページごとに、文字層があれば文字層を、なければ OCR を使う |
+| `loader.code` | `Loader`（Document） | `chunk.code.tree_sitter` が読める言語の拡張子（[変換の層](transform.md) 7.7節） | ほかの言語のソースコードや設定ファイル |
 | `loader.command` | `Loader`（Document） | なし（`match` が必須） | — |
 | `loader.auto` | — | 各ローダーの既定の規則 | — |
 
 - `loader.text` は HTML を読まない。HTML は `loader.html.scraper` が読む。
+- **`loader.code` は、ソースコードを UTF-8 のテキストとして読み、`format` を `code` にする。** 変換では、`chunk.code.tree_sitter` が構文で分ける。
+- **`loader.code` は `loader.auto` に入れない。** リポジトリの生成物（`dist/` の JavaScript など）まで取り込まないためである。ソースコードを取り込むときは、`loader.code` を並べる。`match` を書かなければ、既定の規則で読む（5節）。
 - PDF 専用の高度なローダーは、「細かく読み分けたいなら独自のローダーを作る」の最初の例である。図がグラフなら文章にする、といった読み方も、この位置で考える。
 
 ## 9 ライブラリの一覧
@@ -306,7 +309,7 @@ source:
 - **比べた結果は保管しない。** 2つの `Files` から、いつでも出せるからである。
 - **`nest status` は、走査だけをして、まだ取り込んでいない変化を示す。** 走査の結果は保管せず、Snapshot も RunLog も書かない。最後の取り込みで読めなかったファイルは、変化とは別に示す。
 - **`nest source` は、走査して取り込み、`files` と比べた変化を結果に添える。** 成功したら、`files` と `source` を動かす。
-- **`nest build` は、走査から後のステージまで1つの計画で流し、各ステージの名前をまとめて動かす。** 変換の名前は [変換の層](transform.md) 7節にある。
+- **`nest build` は、走査から後のステージまで1つの計画で流し、各ステージの名前をまとめて動かす。** 変換の名前は [変換の層](transform.md) 8節にある。
 
 例：前の `nest source` で、`files` が `Files` #3（pump.md、filter.html）を、`source` が `Documents` #5 を指している。pump.md を書き換え、valve.md を足し、filter.html を消した。
 
@@ -322,7 +325,7 @@ source:
 
 - **`nest source` だけが新しい仕組みで動く。** `nest build` の取り込みは、変換を移すまで前の仕組みのままである。保管はフレームワークの既定（`.knowledge-nest/nest.sqlite`）に置く。
 - **型は `Files` と `Documents` である。** `Files` の項目は `FileEntry`、`Documents` の項目は `Document` である。
-- **まだ実装していないもの。** `Document` の `origin`、`context`、`attributes`、frontmatter の読み取り、層の `attributes` のステップ。今の `Document` は `source`、`path`、`content` だけを持つ。
+- **まだ実装していないもの。** `Document` の `origin`、`context`、`attributes`、frontmatter の読み取り、層の `attributes` のステップ、`loader.code`。今の `Document` は `source`、`path`、`content` だけを持つ。
 - **ステップの並び。** `source.filesystem`、ローダーごとの `extract.select` とローダー、最後に `extract.collect` の順に並べる。ローダーは `loader.text#1` のように、書いた順の番号で区別する。
 - **既定の規則に入るローダー。** `match` を書かずに並べたローダーと、`loader.auto` があるときの組み込みのローダーである。`loader.auto` は、準備の要る OCR と、既定の規則を持たない `loader.command` を入れない。
 - **どのローダーにも振られなかったファイル。** `loader.auto` の `unsupported` に従う。`error` なら実行を止め、`skip` なら RunLog に `Failed`（`UNSUPPORTED`）を書く。`--skip-unsupported` は `skip` にする。`loader.auto` がなければ、書いた規則に合わないファイルは取り込まない。
