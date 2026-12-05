@@ -26,9 +26,9 @@ mod plans;
 pub mod records;
 pub mod registry;
 pub mod settings;
+mod source;
 #[cfg(any(feature = "node", test))]
 pub mod stages;
-mod source;
 mod storage;
 pub mod store;
 mod sync;
@@ -70,6 +70,10 @@ mod embed;
 mod eval_data;
 #[cfg(any(feature = "node", test))]
 mod eval_generate;
+#[cfg(any(feature = "node", test))]
+mod eval_purpose;
+#[cfg(any(feature = "node", test))]
+mod eval_quality;
 #[cfg(any(feature = "node", test))]
 mod eval_report;
 #[cfg(any(feature = "node", test))]
@@ -117,8 +121,6 @@ mod vector;
 #[cfg(any(feature = "node", test))]
 mod wiki_browser;
 #[cfg(any(feature = "node", test))]
-mod wiki_x;
-#[cfg(any(feature = "node", test))]
 mod wiki_commands;
 #[cfg(any(feature = "node", test))]
 mod wiki_fetch;
@@ -136,6 +138,8 @@ mod wiki_project;
 mod wiki_serve;
 #[cfg(any(feature = "node", test))]
 mod wiki_work;
+#[cfg(any(feature = "node", test))]
+mod wiki_x;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -156,7 +160,7 @@ pub use model::{
     SourceDocument, SourceRef, SyncOutcome,
 };
 use plans::{DEFAULT_LIMIT, PlanStore};
-pub use plans::{PlanEvaluation, RetrievalMethod, RetrievalPlan};
+pub use plans::{LongQuery, PlanEvaluation, RetrievalMethod, RetrievalPlan};
 use source::{DocumentInput, SourceInput};
 pub use sync::DeltaSyncOutcome;
 
@@ -310,6 +314,20 @@ impl KnowledgeBase {
         source_ids: &[String],
         cancel: &Cancellation,
     ) -> Result<SearchOutcome> {
+        let long = LongQuery::Refuse;
+        self.search_long(query, limit, method, source_ids, long, cancel)
+    }
+
+    /// A search that may trim a query of more terms than the keyword search takes.
+    pub fn search_long(
+        &self,
+        query: &str,
+        limit: Option<usize>,
+        method: Option<RetrievalMethod>,
+        source_ids: &[String],
+        long: LongQuery,
+        cancel: &Cancellation,
+    ) -> Result<SearchOutcome> {
         let start = Instant::now();
         cancel.check()?;
         source::validate_scope(source_ids)?;
@@ -324,7 +342,7 @@ impl KnowledgeBase {
         let (hits, total_hits) = self
             .index
             .snapshot()
-            .search_scoped(method, query, limit, source_ids, cancel)?;
+            .search_scoped(method, query, limit, source_ids, long, cancel)?;
         cancel.check()?;
         Ok(SearchOutcome {
             hits,

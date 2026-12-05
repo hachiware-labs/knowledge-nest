@@ -415,9 +415,13 @@ const rankArgs = z.strictObject({ at: z.array(z.number().int().min(1).max(100)).
 const contextShareArgs = z.strictObject({}).nullish();
 
 function validateEvaluation(config, issue) {
-  if (config['eval-data'] !== undefined && (!isMapping(config['eval-data'])
-    || Object.keys(config['eval-data']).some((key) => key !== 'use') || typeof config['eval-data'].use !== 'string')) {
-    issue('ARG_TYPE', ['eval-data'], 'A mapping with a dataset reference in use', 'Select data with nest eval-data use.');
+  // eval-data.generate and eval-data.check came after the JavaScript implementation; the reference follows the Rust one.
+  const data = config['eval-data'];
+  if (data !== undefined && (!isMapping(data)
+    || Object.keys(data).some((key) => !['use', 'generate', 'check'].includes(key))
+    || (data.use !== undefined && typeof data.use !== 'string')
+    || ['generate', 'check'].some((key) => data[key] !== undefined && !isMapping(data[key])))) {
+    issue('ARG_TYPE', ['eval-data'], 'A mapping with a dataset reference in use, and generate and check mappings', 'Select data with nest eval-data use.');
   }
   if (config.eval === undefined) return null;
   const settings = config.eval;

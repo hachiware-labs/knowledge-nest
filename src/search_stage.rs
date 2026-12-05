@@ -17,7 +17,7 @@ use crate::embed::{Charge, Embedder, EmbedderSettings};
 use crate::index_stage::{assign, digest, field, items, object, string_field, text, truthy};
 use crate::source_load::sha256_hex;
 use crate::transform_stage::StageError;
-use crate::{Cancellation, Evidence, KnowledgeBase, RetrievalMethod};
+use crate::{Cancellation, Evidence, KnowledgeBase, LongQuery, RetrievalMethod};
 
 /// What the search configuration ID covers: the plan, the request overrides and the models.
 #[derive(Debug, Deserialize)]
@@ -361,7 +361,11 @@ pub fn run(
                     };
                 }
                 "retrieval.keyword" => {
-                    let found = keyword(database, &query, wanted(), request, cancel)?;
+                    let long = match string_field(&args, "long_query") {
+                        Some("trim") => LongQuery::Trim,
+                        _ => LongQuery::Refuse,
+                    };
+                    let found = keyword(database, &query, wanted(), long, request, cancel)?;
                     names.push(retrieval_name(&names, name));
                     weights.push(weight(&args));
                     results.push(found.clone());
@@ -488,6 +492,7 @@ fn keyword(
     database: &KnowledgeBase,
     query: &str,
     limit: f64,
+    long: LongQuery,
     request: &SearchRequest,
     cancel: &Cancellation,
 ) -> Result<Found, StageError> {
@@ -517,11 +522,12 @@ fn keyword(
         return Err(argument("limit must be an integer between 1 and 100"));
     }
     let outcome = database
-        .search_with_sources(
+        .search_long(
             query,
             Some(limit as usize),
             Some(RetrievalMethod::Keyword),
             request.settings.source_ids.as_deref().unwrap_or_default(),
+            long,
             cancel,
         )
         .map_err(StageError::native)?;
@@ -1694,6 +1700,66 @@ mod tests {
         {"use":"retrieval.keyword","with":{"top_k":5}},
         {"use":"context.assemble","with":{"budget_chars":400,"retrieval":"fill_budget","max_candidates":10,
           "merge_overlaps":true,"truncate_last":true,"include_headings":true}}]"#;
+
+    // docs/index.md, 7.4: a query over 64 terms is refused, or trimmed to its rarest terms.
+    #[test]
+    fn trims_a_long_query_when_asked() {
+        let root = tempfile::tempdir().unwrap();
+        let docs = root.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let words: Vec<String> = (0..64).map(|n| format!("w{n}")).collect();
+        std::fs::write(docs.join("a.md"), format!("{} common\n", words.join(" "))).unwrap();
+        std::fs::write(docs.join("b.md"), "common pump\n").unwrap();
+        std::fs::write(docs.join("c.md"), "common valve\n").unwrap();
+        let cancel = Cancellation::default();
+        let database = KnowledgeBase::open(&root.path().join("index"), &cancel).unwrap();
+        database.add_source("docs", docs, &cancel).unwrap();
+        let vectors = VectorCache::default();
+        // 64 words in one chunk, one word in three, and one word in none.
+        let query = format!("common {} absent", words.join(" "));
+
+        let refused = SearchRequest {
+            query: query.clone(),
+            ..request(PLAN, "")
+        };
+        let failure = run(&database, &vectors, &refused, &Host, &cancel)
+            .err()
+            .unwrap();
+        assert_eq!(failure.error.code, Some("INVALID_ARGUMENT"));
+
+        let trim = PLAN.replace(r#""top_k":5"#, r#""top_k":5,"long_query":"trim""#);
+        let trimmed = SearchRequest {
+            query,
+            ..request(&trim, "")
+        };
+        let output = run(&database, &vectors, &trimmed, &Host, &cancel)
+            .unwrap()
+            .output;
+        // The common word goes, so only the chunk of the rare words is found.
+        let results = items(output.get("results"));
+        let found: Vec<_> = results
+            .iter()
+            .map(|result| string_field(result, "title").unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(results.len(), 1, "{found:?}");
+
+        // A query within the limit finds the same with either.
+        let short = |plan: &str| {
+            let request = SearchRequest {
+                query: "common pump".into(),
+                ..request(plan, "")
+            };
+            items(
+                run(&database, &vectors, &request, &Host, &cancel)
+                    .unwrap()
+                    .output
+                    .get("results"),
+            )
+            .len()
+        };
+        assert_eq!(short(&trim), short(PLAN));
+        assert_eq!(short(PLAN), 3);
+    }
 
     #[test]
     fn searches_assembles_context_and_reports_overrides() {

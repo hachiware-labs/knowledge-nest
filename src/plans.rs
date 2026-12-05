@@ -37,6 +37,16 @@ impl RetrievalMethod {
     }
 }
 
+/// What a keyword search does with a query of more terms than it takes (docs/index.md, 7.4).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LongQuery {
+    /// Refuse the query, as before.
+    #[default]
+    Refuse,
+    /// Keep the rarest terms that occur in the index, up to the limit.
+    Trim,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetrievalPlan {

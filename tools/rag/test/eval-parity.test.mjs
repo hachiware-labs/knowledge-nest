@@ -110,14 +110,22 @@ async function projects(t) {
   return { root, run, reference, db, actual };
 }
 
-/** A report without the values that change on every run, nor the stages, the breakdown and the
- * kind and overlap of each row, which came after the JavaScript evaluation. */
+/** Scores without `evidence_recall_any@…` and `evidence_recall_all@…`, which came after the
+ * JavaScript evaluation. */
+const formerScores = (scores) => scores && Object.fromEntries(Object.entries(scores).filter(([name]) => !/^evidence_recall_(any|all)@/u.test(name)));
+
+/** A report without the values that change on every run, nor the stages, the breakdown, the any and
+ * all recall, and the kind, overlap and categories of each row, which came after the JavaScript
+ * evaluation. */
 function stable(report) {
-  const { id, latency_ms: latency, rows, stages: _, breakdown: __, ...rest } = report;
+  const { id, latency_ms: latency, rows, stages: _, breakdown: __, scores, diagnostic, ...rest } = report;
   return {
     ...rest,
+    ...(scores === undefined ? {} : { scores: formerScores(scores) }),
+    ...(diagnostic === undefined ? {} : { diagnostic: formerScores(diagnostic) }),
     latency_ms: Object.keys(latency),
-    rows: rows.map(({ latency_ms: ms, stages: ___, kind: ____, overlap: _____, ...row }) => row),
+    rows: rows.map(({ latency_ms: ms, stages: ___, kind: ____, overlap: _____, categories: ______, scores: rowScores, ...row }) =>
+      ({ ...row, scores: formerScores(rowScores) })),
   };
 }
 

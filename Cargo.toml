@@ -91,3 +91,8 @@ napi-build = "2"
 memmap2 = "0.9"
 rayon = "1"
 tempfile = "3"
+# The benchmarks the optimization measures besides the own evaluation: the JMTEB retrieval tasks,
+# and the context an agent with the search tool needs to find the code an issue must fix.
+# Pinned, as their scores are compared across runs.
+jmteb-rust = { version = "=0.1.0", default-features = false }
+pinpoint-bench = { version = "=0.1.0", default-features = false, features = ["fetch", "o200k"] }

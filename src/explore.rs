@@ -202,7 +202,8 @@ impl<'a> Walk<'a> {
         cancel.check()?;
         self.steps += 1;
         let sources = self.sources;
-        let search = snapshot.visit_hits(method, query, seed_limit, sources, cancel, |hit| {
+        let long = crate::LongQuery::Refuse;
+        let search = snapshot.visit_hits(method, query, seed_limit, sources, long, cancel, |hit| {
             if self.mark_seen(&hit.evidence.source) {
                 self.queue
                     .push_back(Work::Inspect(hit.evidence.source.clone()));

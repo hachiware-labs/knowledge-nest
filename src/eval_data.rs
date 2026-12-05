@@ -58,6 +58,9 @@ pub struct EvalDataRequest {
     /// The chat model of `generate`.
     #[serde(default)]
     pub generator: Option<crate::eval_generate::GeneratorChoice>,
+    /// The `eval-data` section of the configuration: `generate` and `check` (docs/eval.md, 5.2).
+    #[serde(default)]
+    pub settings: Option<ConfigValue>,
 }
 
 /// What a command returns, and the dataset to select in the configuration, if any.
@@ -427,7 +430,16 @@ pub(crate) fn make_case(
                 .unwrap_or_else(|| text(&iso_now())),
         ),
     ];
-    for name in ["reviewed_by", "generation", "reason", "kind"] {
+    // `categories` and `checks` come from `generate` with a purpose and from `check`
+    // (docs/eval.md, 4.1).
+    for name in [
+        "reviewed_by",
+        "generation",
+        "reason",
+        "kind",
+        "categories",
+        "checks",
+    ] {
         if truthy(input.get(name)) {
             case.push((
                 name.to_owned(),
@@ -475,7 +487,8 @@ pub fn eval_data(
     request: &EvalDataRequest,
     cancel: &Cancellation,
 ) -> Result<EvalDataOutcome, StageError> {
-    let read_only = ["show", "list", "export", "diff"].contains(&request.action.as_str())
+    let read_only = ["show", "list", "export", "diff", "profile"]
+        .contains(&request.action.as_str())
         || (request.action == "review"
             && request.values.get("case").is_none()
             && request.values.get("state").is_none());
@@ -665,13 +678,41 @@ pub fn eval_data(
             )
         }
         "review" => review(database, &connection, request, cancel),
+        "check" => crate::eval_quality::check(&connection, request, cancel),
+        "profile" => {
+            let documents = match database {
+                Some(database) => Some(documents(database, cancel)?),
+                None => None,
+            };
+            crate::eval_quality::profile(&connection, request, documents.as_deref())
+        }
         "sync" | "add" | "import" | "generate" => {
             let database = database.ok_or_else(need_build)?;
             let documents = documents(database, cancel)?;
             match request.action.as_str() {
                 "sync" => sync(&connection, positional, &documents),
                 "generate" => {
-                    crate::eval_generate::generate_cases(&connection, request, &documents, cancel)
+                    let purpose = crate::eval_purpose::Purpose::of(request.settings.as_ref())?;
+                    match purpose {
+                        // `--kind` and `--doc` belong to the plain form.
+                        Some(purpose)
+                            if values.get("kind").is_none() && values.get("doc").is_none() =>
+                        {
+                            crate::eval_purpose::generate_with_purpose(
+                                &connection,
+                                request,
+                                &purpose,
+                                &documents,
+                                cancel,
+                            )
+                        }
+                        _ => crate::eval_generate::generate_cases(
+                            &connection,
+                            request,
+                            &documents,
+                            cancel,
+                        ),
+                    }
                 }
                 _ => add(&connection, request, &documents),
             }

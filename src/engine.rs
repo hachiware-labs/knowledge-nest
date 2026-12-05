@@ -22,7 +22,7 @@ use url::Url;
 
 use crate::{
     Cancellation, CorpusBackend, DocumentFormat, Error, Evidence, IndexChanges, IndexStatus,
-    LineRange, ReadOutcome, Result, RetrievalMethod, SearchHit, SyncOutcome,
+    LineRange, LongQuery, ReadOutcome, Result, RetrievalMethod, SearchHit, SyncOutcome,
     corpus::{Corpus, CorpusBatch},
     japanese::{GAP, JapaneseTokenizer},
     legacy_delete::LegacyDeleteQuery,
@@ -477,7 +477,7 @@ impl KeywordSnapshot<'_> {
         limit: usize,
         cancel: &Cancellation,
     ) -> Result<(Vec<SearchHit>, usize)> {
-        self.search_scoped(method, input, limit, &[], cancel)
+        self.search_scoped(method, input, limit, &[], LongQuery::Refuse, cancel)
     }
 
     pub fn search_scoped(
@@ -486,19 +486,24 @@ impl KeywordSnapshot<'_> {
         input: &str,
         limit: usize,
         sources: &[String],
+        long: LongQuery,
         cancel: &Cancellation,
     ) -> Result<(Vec<SearchHit>, usize)> {
         let mut hits = Vec::with_capacity(limit);
-        let count = self.visit_hits(method, input, limit, sources, cancel, |hit| hits.push(hit))?;
+        let count = self.visit_hits(method, input, limit, sources, long, cancel, |hit| {
+            hits.push(hit)
+        })?;
         Ok((hits, count))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn visit_hits(
         &self,
         method: RetrievalMethod,
         input: &str,
         limit: usize,
         sources: &[String],
+        long: LongQuery,
         cancel: &Cancellation,
         mut visit: impl FnMut(SearchHit),
     ) -> Result<usize> {
@@ -517,19 +522,33 @@ impl KeywordSnapshot<'_> {
                 light.clear();
             }
             let mut seen = HashSet::new();
-            groups = japanese_terms
+            let words = japanese_terms
                 .iter()
                 .map(String::as_str)
                 .filter(|term| *term != GAP && !light.contains(*term) && seen.insert(*term))
                 .map(|term| (term, false))
                 .collect::<Vec<_>>();
+            groups = self.within_limit(words, long, cancel)?;
             if groups.is_empty() {
                 return Ok(0);
             }
             validate_query_size(&groups)?;
             self.japanese_query(&groups, &japanese_terms, &light)
         } else {
-            groups = query_groups(input)?;
+            groups = match long {
+                LongQuery::Refuse => query_groups(input)?,
+                LongQuery::Trim => {
+                    validate_query_input(input)?;
+                    let mut seen = HashSet::new();
+                    let words = word_groups(input)
+                        .filter(|(word, _)| seen.insert(word.to_lowercase()))
+                        .collect();
+                    self.within_limit(words, long, cancel)?
+                }
+            };
+            if groups.is_empty() {
+                return Ok(0);
+            }
             self.any_term(&groups)
         };
         let (top, count) = match method {
@@ -621,6 +640,43 @@ impl KeywordSnapshot<'_> {
         )
     }
 
+    /// The words of a query that fit the limit of terms: all of them, unless `long` trims a query
+    /// over the limit. Trimming drops words too long to search and words no chunk has, then keeps
+    /// the words in the fewest chunks, the earlier on a tie, in the order of the query.
+    fn within_limit<'a>(
+        &self,
+        words: Vec<(&'a str, bool)>,
+        long: LongQuery,
+        cancel: &Cancellation,
+    ) -> Result<Vec<(&'a str, bool)>> {
+        let over = words.len() > MAX_QUERY_TERMS
+            || words.iter().any(|(word, _)| word.len() > MAX_TERM_BYTES);
+        if long == LongQuery::Refuse || !over {
+            return Ok(words);
+        }
+        let mut counted = Vec::with_capacity(words.len());
+        for (position, (word, cjk)) in words.into_iter().enumerate() {
+            cancel.check()?;
+            if word.len() > MAX_TERM_BYTES {
+                continue;
+            }
+            let found = BooleanQuery::union(self.term_queries(word, cjk).into());
+            let chunks = found.count(&self.searcher)?;
+            if chunks > 0 {
+                counted.push((chunks, position, word, cjk));
+            }
+        }
+        if counted.len() > MAX_QUERY_TERMS {
+            counted.sort_unstable_by_key(|&(chunks, position, ..)| (chunks, position));
+            counted.truncate(MAX_QUERY_TERMS);
+            counted.sort_unstable_by_key(|&(_, position, ..)| position);
+        }
+        Ok(counted
+            .into_iter()
+            .map(|(_, _, word, cjk)| (word, cjk))
+            .collect())
+    }
+
     fn japanese_query(
         &self,
         groups: &[(&str, bool)],
@@ -628,11 +684,16 @@ impl KeywordSnapshot<'_> {
         light: &HashSet<String>,
     ) -> BooleanQuery {
         let mut clauses: Vec<Box<dyn Query>> = vec![Box::new(self.any_term(groups))];
+        let kept: HashSet<&str> = groups.iter().map(|&(word, _)| word).collect();
         let mut seen = HashSet::new();
         for pair in terms.windows(2) {
-            // A phrase of light words alone would match documents that share no other word.
+            // A phrase of light words alone would match documents that share no other word, and
+            // one with a word a long query left out would bring that word back.
             if pair.iter().any(|term| term == GAP)
                 || pair.iter().all(|term| light.contains(term))
+                || pair
+                    .iter()
+                    .any(|term| !light.contains(term) && !kept.contains(term.as_str()))
                 || !seen.insert((&pair[0], &pair[1]))
             {
                 continue;
@@ -881,8 +942,12 @@ fn validate_query_input(input: &str) -> Result<()> {
     Ok(())
 }
 
+const MAX_QUERY_TERMS: usize = 64;
+const MAX_TERM_BYTES: usize = 240;
+
 fn validate_query_size(groups: &[(&str, bool)]) -> Result<()> {
-    if groups.len() > 64 || groups.iter().any(|(word, _)| word.len() > 240) {
+    if groups.len() > MAX_QUERY_TERMS || groups.iter().any(|(word, _)| word.len() > MAX_TERM_BYTES)
+    {
         return Err(Error::Invalid(
             "Query must contain at most 64 terms of up to 240 bytes each",
         ));

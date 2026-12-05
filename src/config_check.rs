@@ -1752,14 +1752,21 @@ fn check_trial_limits(limits: Option<&ConfigValue>, report: &mut Report) {
 
 fn validate_evaluation(config: &ConfigValue, report: &mut Report) -> Option<ConfigValue> {
     if let Some(data) = config.get("eval-data") {
+        // `generate` and `check` say how evaluation data is made and checked (docs/eval.md,
+        // 5.2); `use` is the dataset in use.
         let valid = is_mapping(Some(data))
-            && keys(data).iter().all(|key| key == "use")
-            && data.get("use").and_then(ConfigValue::as_str).is_some();
+            && keys(data)
+                .iter()
+                .all(|key| ["use", "generate", "check"].contains(&key.as_str()))
+            && data.get("use").is_none_or(|value| value.as_str().is_some())
+            && ["generate", "check"]
+                .iter()
+                .all(|key| data.get(key).is_none_or(|value| is_mapping(Some(value))));
         if !valid {
             report.issue(
                 "ARG_TYPE",
                 path!["eval-data"],
-                "A mapping with a dataset reference in use",
+                "A mapping with a dataset reference in use, and generate and check mappings",
                 "Select data with nest eval-data use.",
                 Details::none(),
             );

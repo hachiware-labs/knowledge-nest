@@ -32,12 +32,12 @@ use crate::registry::js_space;
 use crate::transform_stage::StageError;
 
 const EXCERPT_UNITS: usize = 4000;
-const REQUEST_UNITS: usize = 16_000;
+pub(crate) const REQUEST_UNITS: usize = 16_000;
 const REQUEST_CASES: usize = 10;
 /// The longest quote a candidate may have, in UTF-16 code units. Whether a case is recovered
 /// depends on how much of its quotes a search returns, so long quotes count against small chunks.
-const QUOTE_UNITS: usize = 300;
-const QUOTES: usize = 3;
+pub(crate) const QUOTE_UNITS: usize = 300;
+pub(crate) const QUOTES: usize = 3;
 const PROMPT_VERSION: f64 = 4.0;
 /// The longest answer of one request, in tokens.
 const OUTPUT_TOKENS: f64 = 4096.0;
@@ -58,11 +58,11 @@ pub struct GeneratorChoice {
 }
 
 /// A slice of a document in UTF-16 code units.
-struct Excerpt {
-    doc: String,
-    version: String,
-    offset: usize,
-    text: Vec<u16>,
+pub(crate) struct Excerpt {
+    pub(crate) doc: String,
+    pub(crate) version: String,
+    pub(crate) offset: usize,
+    pub(crate) text: Vec<u16>,
 }
 
 /// A document with the ranges of its excerpts that are still to offer, in their order.
@@ -74,7 +74,7 @@ struct Pending {
 }
 
 /// The excerpts of `excerpts()` in the reference, in its order: one per document in each pass.
-struct Excerpts {
+pub(crate) struct Excerpts {
     pending: Vec<Pending>,
     round: VecDeque<usize>,
 }
@@ -87,7 +87,7 @@ fn trimmed_empty(units: &[u16]) -> bool {
     units.iter().all(|unit| is_space(*unit))
 }
 
-fn contains(haystack: &[u16], needle: &[u16]) -> bool {
+pub(crate) fn contains(haystack: &[u16], needle: &[u16]) -> bool {
     needle.is_empty()
         || haystack
             .windows(needle.len())
@@ -149,7 +149,7 @@ fn document_cuts(doc: &str, content: &[u16], quotes: &[Vec<u16>]) -> VecDeque<(u
 }
 
 impl Excerpts {
-    fn new(
+    pub(crate) fn new(
         documents: &[&Document],
         referenced: &HashSet<String>,
         quotes: &HashMap<String, Vec<Vec<u16>>>,

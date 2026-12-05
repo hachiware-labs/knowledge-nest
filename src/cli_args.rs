@@ -75,7 +75,7 @@ pub const COMMANDS: [(&str, &str); 38] = [
     ),
     (
         "eval-data",
-        "nest eval-data <add|import|export|list|show|split|generate|review|sync|diff|tag|use> [--tag <name>] [--project <directory>] [--json]",
+        "nest eval-data <add|import|export|list|show|split|generate|check|profile|review|sync|diff|tag|use> [--tag <name>] [--project <directory>] [--json]",
     ),
     (
         "eval",
@@ -571,10 +571,13 @@ fn options(command: &str) -> Vec<(&'static str, Kind)> {
             "hit",
             "page",
             "heading",
+            "sample",
         ] {
             options.push((name, String));
         }
         options.push(("case", Strings));
+        options.push(("review", Boolean));
+        options.push(("all", Boolean));
     }
     if command == "build" {
         options.push(("release", Boolean));

@@ -106,7 +106,7 @@ register('query.normalize', 'search', 'preprocess', 'query', 'query', {
 }, 'Normalize the query.', (input, args) => ({ ...input,
   query: args.unicode === 'nfkc' ? input.query.trim().normalize('NFKC') : input.query.trim() }));
 register('retrieval.keyword', 'search', 'retrieval', 'query', 'candidates', {
-  top_k: integer(1, 100, 10), weight,
+  top_k: integer(1, 100, 10), weight, long_query: z.enum(['refuse', 'trim']).optional(),
 }, 'Retrieve ranked keyword matches.', (input, args, ctx) => ctx.retrieve(input, args), { requires: ['index.keyword'] });
 register('retrieval.vector', 'search', 'retrieval', 'query', 'candidates', {
   model: z.string().min(1), top_k: integer(1, 100, 10), weight, query_prefix: prefix,

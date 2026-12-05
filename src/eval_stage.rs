@@ -568,7 +568,7 @@ fn coverage(
 /// (docs/retrieval-techniques.md, E3): 1 when the question repeats the quoted words, low for a
 /// paraphrase. Letters and digits are compared after NFKC and lowercasing, so spaces and
 /// punctuation do not count; a question of a single such character compares that character.
-fn overlap(question: &str, quotes: &[&str]) -> f64 {
+pub(crate) fn overlap(question: &str, quotes: &[&str]) -> f64 {
     let normalizer = ComposingNormalizerBorrowed::new_nfkc();
     let letters = |text: &str| -> Vec<char> {
         normalizer
@@ -988,6 +988,8 @@ pub fn evaluate(
     let mut contents = Contents::new();
     let mut kinds: Vec<Option<String>> = Vec::new();
     let mut overlaps: Vec<f64> = Vec::new();
+    // For each row: its user, answer type, evidence count and origin.
+    let mut categories: Vec<Vec<Option<String>>> = Vec::new();
     let mut positions: Vec<(String, ConfigValue)> = Vec::new();
     let mut rows: Vec<ConfigValue> = Vec::new();
     let mut latencies: Vec<f64> = Vec::new();
@@ -1117,6 +1119,20 @@ pub fn evaluate(
             primary_name == "evidence_recall@context",
         );
         scores.extend(rank_scores(&held.rank, &rank_at));
+        // A case with several evidence items reached any or all of them (docs/eval.md, 6.3).
+        if let Some(flags) = &primary {
+            let at = primary_name.trim_start_matches("evidence_recall");
+            let found = |all: bool| {
+                let hit = if all {
+                    flags.iter().all(|flag| *flag)
+                } else {
+                    flags.iter().any(|flag| *flag)
+                };
+                f64::from(u8::from(hit && !flags.is_empty()))
+            };
+            scores.push((format!("evidence_recall_any{at}"), found(false)));
+            scores.push((format!("evidence_recall_all{at}"), found(true)));
+        }
         if share_context {
             let share = context_share(&matches, &outcome.context, database, &mut contents, cancel)
                 .map_err(fail)?;
@@ -1199,8 +1215,23 @@ pub fn evaluate(
         assign(&mut row, "evidence", evidence);
         row.push(("stages".into(), stages_value(&held)));
         assign(&mut row, "kind", kind.as_deref().map(text));
+        assign(&mut row, "categories", item.get("categories").cloned());
         row.push(("overlap".into(), num(shared)));
         stage_rows.push(held);
+        categories.push(
+            ["user", "answer", "evidence"]
+                .iter()
+                .map(|axis| crate::eval_purpose::category(item, axis))
+                .chain([Some(
+                    if string_field(item, "input_by") == Some("model") {
+                        "generated"
+                    } else {
+                        "provided"
+                    }
+                    .to_owned(),
+                )])
+                .collect(),
+        );
         kinds.push(kind);
         overlaps.push(shared);
         rows.push(ConfigValue::Object(row));
@@ -1356,10 +1387,53 @@ pub fn evaluate(
     ));
     report.push(("scores".into(), ConfigValue::Object(scores)));
     report.push(("stages".into(), stages_summary(&stage_rows)));
-    report.push((
-        "breakdown".into(),
-        breakdown(&kinds, &overlaps, &names, &score_of),
-    ));
+    let mut parts = match breakdown(&kinds, &overlaps, &names, &score_of) {
+        ConfigValue::Object(parts) => parts,
+        _ => Vec::new(),
+    };
+    // The axes of the categories and who wrote the question (docs/eval.md, B3 and B7), when
+    // some case has them.
+    for (axis_index, axis) in ["user", "answer", "evidence", "origin"].iter().enumerate() {
+        let mut values: Vec<String> = categories
+            .iter()
+            .filter_map(|row: &Vec<Option<String>>| row[axis_index].clone())
+            .collect();
+        values.sort();
+        values.dedup();
+        let some_cases_have = if *axis == "origin" {
+            values.len() > 1
+        } else {
+            !values.is_empty()
+        };
+        if !some_cases_have {
+            continue;
+        }
+        let groups: Vec<(String, ConfigValue)> = values
+            .iter()
+            .map(|value| {
+                let members: Vec<usize> = (0..categories.len())
+                    .filter(|&index| categories[index][axis_index].as_deref() == Some(value))
+                    .collect();
+                let scores = names
+                    .iter()
+                    .map(|name| {
+                        let list: Vec<f64> =
+                            members.iter().map(|&index| score_of(index, name)).collect();
+                        (name.clone(), mean(&list))
+                    })
+                    .collect();
+                (
+                    value.clone(),
+                    object(vec![
+                        ("cases", num(members.len() as f64)),
+                        ("scores", ConfigValue::Object(scores)),
+                    ]),
+                )
+            })
+            .collect();
+        parts.push(((*axis).to_owned(), ConfigValue::Object(groups)));
+    }
+    report.push(("breakdown".into(), ConfigValue::Object(parts)));
     report.push(("diagnostic".into(), ConfigValue::Object(diagnostic)));
     report.push((
         "latency_ms".into(),

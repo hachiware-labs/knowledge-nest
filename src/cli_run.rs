@@ -507,6 +507,8 @@ fn action_table(command: &str) -> Option<&'static [(&'static str, i64)]> {
             ("show", 2),
             ("split", 1),
             ("generate", 1),
+            ("check", 2),
+            ("profile", 2),
             ("review", 2),
             ("sync", 2),
             ("diff", 3),
@@ -644,6 +646,12 @@ fn dispatch(
             "add" if !flag("list") => 1,
             _ => 0,
         },
+    };
+    // check and profile take the dataset in use when none is named.
+    let count = if command == "eval-data" && matches!(first, Some("check" | "profile")) {
+        positionals.len().clamp(1, 2) as i64
+    } else {
+        count
     };
     if positionals.len() as i64 != count
         || positionals.iter().any(|item| blank(item))
@@ -2834,8 +2842,10 @@ fn evidence_map_command(
     )]))
 }
 
-/// `generatorChoice(project, values)`: the chat model of `eval-data generate`.
-fn generator_choice(project: &Project, parsed: &Parsed) -> ConfigValue {
+/// `generatorChoice(project, values)`: the chat model of `eval-data generate` and `check`: the
+/// one `--model` names, else the `model` of `eval-data.<action>` in the configuration, else the
+/// only chat model.
+fn generator_choice(project: &Project, parsed: &Parsed, action: &str) -> ConfigValue {
     let models = project.config.get("models");
     let chat: Vec<&String> = match models {
         Some(ConfigValue::Object(entries)) => entries
@@ -2847,9 +2857,16 @@ fn generator_choice(project: &Project, parsed: &Parsed) -> ConfigValue {
             .collect(),
         _ => Vec::new(),
     };
+    let configured = project
+        .config
+        .get("eval-data")
+        .and_then(|data| data.get(action))
+        .and_then(|settings| string_field(settings, "model"))
+        .map(str::to_owned);
     let name = parsed
         .string("model")
         .map(str::to_owned)
+        .or(configured)
         .or_else(|| (chat.len() == 1).then(|| chat[0].clone()));
     let Some(name) = name else {
         return object(Vec::new());
@@ -2894,11 +2911,14 @@ fn select_dataset(project: &Project, id: &str) -> Result<(), CliError> {
             ConfigValue::Object(entries) => entries.clone(),
             _ => Vec::new(),
         };
-        assign(
-            &mut config,
-            "eval-data",
-            Some(object(vec![("use", text(&format!("eval-data:{id}")))])),
-        );
+        // The other keys of the section (`generate`, `check`) stay.
+        let mut data = match config.iter().find(|(key, _)| key == "eval-data") {
+            Some((_, ConfigValue::Object(entries))) => entries.clone(),
+            _ => Vec::new(),
+        };
+        assign(&mut data, "use", Some(text(&format!("eval-data:{id}"))));
+        data.sort_by_key(|(key, _)| key != "use");
+        assign(&mut config, "eval-data", Some(ConfigValue::Object(data)));
         if config
             .iter()
             .find(|(key, _)| key == "eval")
@@ -2943,11 +2963,16 @@ fn eval_data_command(
             .cloned(),
     );
     assign(&mut request, "values", Some(parsed.object()));
-    if action == "generate" {
+    assign(
+        &mut request,
+        "settings",
+        project.config.get("eval-data").cloned(),
+    );
+    if action == "generate" || action == "check" {
         assign(
             &mut request,
             "generator",
-            Some(generator_choice(project, parsed)),
+            Some(generator_choice(project, parsed, action)),
         );
     }
     let with_build = |mut request: Vec<(String, ConfigValue)>| -> Result<crate::eval_data::EvalDataOutcome, CliError> {
@@ -2959,7 +2984,7 @@ fn eval_data_command(
         let request: crate::eval_data::EvalDataRequest = deserialize(&ConfigValue::Object(request), "eval-data")?;
         crate::eval_data::eval_data(Some(&database), &request, state.cancel).map_err(CliError::from)
     };
-    let outcome = if ["add", "import", "sync", "generate"].contains(&action) {
+    let outcome = if ["add", "import", "sync", "generate", "profile"].contains(&action) {
         with_build(request.clone())?
     } else {
         let parsed_request: crate::eval_data::EvalDataRequest =
@@ -2983,7 +3008,21 @@ fn eval_data_command(
             "Use --output <file>.",
         ));
     };
-    let cases = items(outcome.output.get("cases"));
+    let all_cases = items(outcome.output.get("cases"));
+    // `--review`: only the cases a person should look at (docs/eval.md, 5.4).
+    let chosen;
+    let cases = if parsed.flag("review") {
+        let sample = match parsed.string("sample") {
+            None => 3,
+            Some(sample) => sample.parse::<usize>().map_err(|_| {
+                CliError::new(2, "INVALID_EVAL_DATA", "Set --sample to a whole number.")
+            })?,
+        };
+        chosen = crate::eval_quality::review_selection(all_cases, sample);
+        &chosen[..]
+    } else {
+        all_cases
+    };
     let lines: Vec<String> = cases.iter().map(ConfigValue::to_js_json).collect();
     write_new_file(output, &(lines.join("\n") + "\n"))?;
     Ok(object(vec![

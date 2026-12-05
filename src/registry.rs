@@ -453,7 +453,15 @@ fn build() -> Vec<ModuleInfo> {
         Module::new(
             "retrieval.keyword",
             ("search", "retrieval", "query", "candidates"),
-            vec![int("top_k", 1, 100, 10), WEIGHT],
+            vec![
+                int("top_k", 1, 100, 10),
+                WEIGHT,
+                arg(
+                    "long_query",
+                    Kind::Enum(&["refuse", "trim"]),
+                    Presence::Optional,
+                ),
+            ],
             "Retrieve ranked keyword matches.",
         )
         .requires(&["index.keyword"]),

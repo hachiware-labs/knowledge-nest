@@ -37,7 +37,7 @@ nest release <build or index> [--name <served-name>] [--project <directory>] [--
 ## 評価と辞書
 
 ```text
-nest eval-data <add|import|export|list|show|split|generate|review|sync|diff|tag|use> [--tag <name>] [--project <directory>] [--json]
+nest eval-data <add|import|export|list|show|split|generate|check|profile|review|sync|diff|tag|use> [--tag <name>] [--project <directory>] [--json]
 nest eval [<config>] [--project <directory>] [--build <ref>] [--config <file>] [--split dev|test] [--tag <name>] [--json]
 nest report <show|list|compare> [--project <directory>] [--json]
 nest dictionary suggest [--report <ref>] | nest dictionary add <file> --config <candidate> [--project <directory>] [--json]
@@ -80,11 +80,13 @@ nest undo <work-id> [--project <directory>] [--json]
 nest eval-data add --question <text> --doc <document> --quote <text> [--prefix <text>] [--suffix <text>] [--page <n>] [--heading <text>]
 nest eval-data add --question <text> --from-search <file> --hit <n>
 nest eval-data import <file>
-nest eval-data export <dataset> --output <file>
+nest eval-data export <dataset> --output <file> [--review [--sample <n>]]
 nest eval-data list
 nest eval-data show <dataset>
 nest eval-data split --test-ratio <ratio> --seed <integer>
 nest eval-data generate [--model <alias>] [--doc <document>] [--count <n>] [--kind <lexical|paraphrase|identifier|variant>]
+nest eval-data check [<dataset>] [--model <alias>] [--all]
+nest eval-data profile [<dataset>]
 nest eval-data review <dataset> [--case <id>... --state reviewed|rejected --reviewer <name> --reviewer-type human|agent]
 nest eval-data sync <dataset>
 nest eval-data diff <dataset-a> <dataset-b>
