@@ -144,6 +144,10 @@ pub fn run(
             },
         });
     }
+    let loaded_paths: Vec<String> = load_files
+        .iter()
+        .map(|file| file.object_id.clone())
+        .collect();
     let loaded = load(
         &LoadRequest {
             state: request.state.clone(),
@@ -165,6 +169,26 @@ pub fn run(
         .sources
         .iter()
         .map(|source| (source.id.clone(), Vec::new()))
+        .collect();
+    // The files that hold no text to index are skipped with their reason, like the files no
+    // loader reads.
+    let mut skipped = skipped;
+    let unreadable: std::collections::HashSet<usize> =
+        loaded.unreadable.iter().map(|(index, _)| *index).collect();
+    for (index, reason) in &loaded.unreadable {
+        if let (Some(id), Some(file)) = (owners.get(*index), loaded_paths.get(*index)) {
+            skipped.push(ConfigValue::Object(vec![
+                ("source_id".into(), text(id)),
+                ("path".into(), text(file)),
+                ("reason".into(), text(reason)),
+            ]));
+        }
+    }
+    let owners: Vec<&str> = owners
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !unreadable.contains(index))
+        .map(|(_, owner)| owner)
         .collect();
     for (owner, document) in owners.into_iter().zip(loaded.documents) {
         if let Some(group) = groups.iter_mut().find(|(id, _)| id == owner) {
@@ -337,6 +361,7 @@ mod tests {
                 category: "auto".into(),
                 patterns: None,
                 ocr: false,
+                text: false,
             }],
             commands: Vec::new(),
             modules: ConfigValue::Array(vec![]),

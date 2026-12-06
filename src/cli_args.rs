@@ -9,7 +9,7 @@ use crate::config_value::ConfigValue;
 pub const COMMANDS: [(&str, &str); 38] = [
     (
         "init",
-        "nest init <mcp|rag|wiki|para> <directory> [--source <directory> | --purpose <text>] [--embedding-model <name>] [--embedding-provider <ollama|openai>] [--llm-model <name>] [--llm-provider <ollama|openai|strata>] [--no-embedding] [--no-llm] [--ocr | --no-ocr] [--ocr-tool <oar-ocr|lightonocr>] [--json]",
+        "nest init <mcp|rag|wiki|para> <directory> [--source <directory> | --purpose <text>] [--embedding-model <name>] [--embedding-provider <ollama|openai>] [--llm-model <name>] [--llm-provider <ollama|openai|strata>] [--no-embedding] [--no-llm] [--ocr | --no-ocr] [--ocr-tool <oar-ocr|lightonocr>] [--code] [--json]",
     ),
     (
         "config",
@@ -484,7 +484,7 @@ fn options(command: &str) -> Vec<(&'static str, Kind)> {
             ] {
                 options.push((key, String));
             }
-            for key in ["no-embedding", "no-llm", "ocr", "no-ocr"] {
+            for key in ["no-embedding", "no-llm", "ocr", "no-ocr", "code"] {
                 options.push((key, Boolean));
             }
         }

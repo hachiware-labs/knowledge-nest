@@ -2196,6 +2196,129 @@ pub fn rag_template(
     ConfigValue::Object(config)
 }
 
+/// The common outside code and generated files `nest init mcp --code` excludes, each group after
+/// the comment that says what it is (docs/code.md 3, 7). Only names that a repository's own code
+/// hardly ever uses: `build/`, `dist/`, `bin/`, `lib/` and the like stay.
+pub const CODE_EXCLUDE: [(Option<&str>, &str); 17] = [
+    (
+        Some("JavaScript, TypeScript"),
+        "**/{bower_components,jspm_packages}/**",
+    ),
+    (None, "**/{.next,.nuxt,.svelte-kit,.yarn,.pnpm-store}/**"),
+    (None, "**/*.{min.js,min.css,map}"),
+    (
+        None,
+        "**/{package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml}",
+    ),
+    (
+        Some("Python"),
+        "**/{.venv,venv,__pycache__,site-packages}/**",
+    ),
+    (
+        None,
+        "**/{.tox,.nox,.mypy_cache,.pytest_cache,.ruff_cache}/**",
+    ),
+    (None, "**/*.egg-info/**"),
+    (Some("Ruby, PHP, Go"), "**/{vendor,.bundle}/**"),
+    (None, "**/go.sum"),
+    (
+        Some("Rust, Java, Kotlin, .NET"),
+        "**/{target,.gradle,obj}/**",
+    ),
+    (
+        Some("Swift, Objective-C"),
+        "**/{Pods,Carthage,.build,DerivedData}/**",
+    ),
+    (
+        Some("Dart, Haskell"),
+        "**/{.dart_tool,.stack-work,dist-newstyle}/**",
+    ),
+    (Some("C, C++"), "**/{cmake-build-*,CMakeFiles}/**"),
+    (Some("Terraform"), "**/.terraform/**"),
+    (None, "**/.terraform.lock.hcl"),
+    (
+        Some("Caches, coverage, editors"),
+        "**/{.cache,coverage,.idea}/**",
+    ),
+    (Some("Lock files"), "**/*.lock"),
+];
+
+/// The configuration `nest init mcp --code` writes: a repository of code, read as code, with its
+/// files and definitions for knowledge.tree and knowledge.grep (docs/code.md 7).
+pub fn code_template(path: &str) -> ConfigValue {
+    let exclude = ConfigValue::Array(
+        CODE_EXCLUDE
+            .iter()
+            .map(|(_, pattern)| text(pattern))
+            .collect(),
+    );
+    let entry = |name: &str, args: ConfigValue| default_entry(name, args);
+    let html = object(vec![
+        ("use", text("loader.code")),
+        ("as", text("html")),
+        (
+            "with",
+            object(vec![(
+                "match",
+                ConfigValue::Array(vec![text("**/*.html"), text("**/*.htm")]),
+            )]),
+        ),
+    ]);
+    let stage = |modules: Vec<ConfigValue>| object(vec![("modules", ConfigValue::Array(modules))]);
+    object(vec![
+        (
+            "init",
+            object(vec![
+                ("version", ConfigValue::Number(1.0)),
+                ("type", text("mcp")),
+            ]),
+        ),
+        (
+            "source",
+            stage(vec![
+                entry(
+                    "source.filesystem",
+                    object(vec![("path", text(path)), ("exclude", exclude)]),
+                ),
+                object(vec![("use", text("loader.code"))]),
+                html,
+                entry("loader.auto", object(vec![("unsupported", text("text"))])),
+            ]),
+        ),
+        (
+            "transform",
+            stage(vec![
+                entry(
+                    "chunk.code.tree_sitter",
+                    object(vec![("max_chars", ConfigValue::Number(1600.0))]),
+                ),
+                entry(
+                    "chunk.structure",
+                    object(vec![("max_chars", ConfigValue::Number(1600.0))]),
+                ),
+            ]),
+        ),
+        (
+            "index",
+            stage(vec![
+                entry(
+                    "index.keyword",
+                    object(vec![("user_dictionary", ConfigValue::Null)]),
+                ),
+                object(vec![("use", text("index.outline"))]),
+            ]),
+        ),
+        (
+            "search",
+            stage(vec![
+                entry("retrieval.keyword", empty()),
+                entry("context.assemble", empty()),
+            ]),
+        ),
+        ("serve", crate::config_check::serve_template("mcp")),
+    ])
+}
+
 /// `wikiTemplate(type, title, purpose, llm)`
 pub fn wiki_template(
     kind: &str,
@@ -2338,7 +2461,9 @@ pub fn write_template(config: &ConfigValue) -> String {
             .any(|entry| string_field(entry, "use").is_some_and(|name| names.contains(&name)))
     };
     let mut examples: Vec<(&str, &str)> = Vec::new();
-    if is_search_project(kind) {
+    // A code project says what each excluded group is, and needs no examples of other modules.
+    let code = uses("transform", &["chunk.code.tree_sitter"]);
+    if is_search_project(kind) && !code {
         for (stage, example) in [
             (
                 "source",
@@ -2375,6 +2500,15 @@ pub fn write_template(config: &ConfigValue) -> String {
             if let Some(comment) = section_comment(section) {
                 out += &format!("# {comment}\n");
             }
+        }
+        if code
+            && let Some(item) = bare.trim_start().strip_prefix("- ")
+            && let Some((Some(comment), _)) = CODE_EXCLUDE
+                .iter()
+                .find(|(_, pattern)| item.trim_matches(['"', '\'']) == *pattern)
+        {
+            let indent = &bare[..bare.len() - bare.trim_start().len()];
+            out += &format!("{indent}# {comment}\n");
         }
         out += line;
     }

@@ -477,7 +477,8 @@ impl KeywordSnapshot<'_> {
         limit: usize,
         cancel: &Cancellation,
     ) -> Result<(Vec<SearchHit>, usize)> {
-        self.search_scoped(method, input, limit, &[], LongQuery::Refuse, cancel)
+        let scope = SearchScope::default();
+        self.search_scoped(method, input, limit, scope, LongQuery::Refuse, cancel)
     }
 
     pub fn search_scoped(
@@ -485,12 +486,12 @@ impl KeywordSnapshot<'_> {
         method: RetrievalMethod,
         input: &str,
         limit: usize,
-        sources: &[String],
+        scope: SearchScope<'_>,
         long: LongQuery,
         cancel: &Cancellation,
     ) -> Result<(Vec<SearchHit>, usize)> {
         let mut hits = Vec::with_capacity(limit);
-        let count = self.visit_hits(method, input, limit, sources, long, cancel, |hit| {
+        let count = self.visit_hits(method, input, limit, scope, long, cancel, |hit| {
             hits.push(hit)
         })?;
         Ok((hits, count))
@@ -502,7 +503,7 @@ impl KeywordSnapshot<'_> {
         method: RetrievalMethod,
         input: &str,
         limit: usize,
-        sources: &[String],
+        scope: SearchScope<'_>,
         long: LongQuery,
         cancel: &Cancellation,
         mut visit: impl FnMut(SearchHit),
@@ -553,10 +554,10 @@ impl KeywordSnapshot<'_> {
         };
         let (top, count) = match method {
             RetrievalMethod::Coverage if groups.len() > 1 => {
-                self.coverage(&groups, query, limit, sources, cancel)?
+                self.coverage(&groups, query, limit, scope, cancel)?
             }
             RetrievalMethod::Keyword | RetrievalMethod::Coverage => {
-                self.keyword(query, limit, sources)?
+                self.keyword(query, limit, scope)?
             }
         };
         for (rank, (score, address)) in top.into_iter().enumerate() {
@@ -579,9 +580,9 @@ impl KeywordSnapshot<'_> {
         &self,
         query: BooleanQuery,
         limit: usize,
-        sources: &[String],
+        scope: SearchScope<'_>,
     ) -> Result<(Vec<(f32, DocAddress)>, usize)> {
-        let query = self.scoped(query, sources);
+        let query = self.scoped(query, scope);
         Ok(self.searcher.search(
             query.as_ref(),
             &(TopDocs::with_limit(limit).order_by_score(), Count),
@@ -593,7 +594,7 @@ impl KeywordSnapshot<'_> {
         groups: &[(&str, bool)],
         any: BooleanQuery,
         limit: usize,
-        sources: &[String],
+        scope: SearchScope<'_>,
         cancel: &Cancellation,
     ) -> Result<(Vec<(f32, DocAddress)>, usize)> {
         let all_terms = BooleanQuery::intersection(
@@ -605,7 +606,7 @@ impl KeywordSnapshot<'_> {
                 })
                 .collect(),
         );
-        let all_terms = self.scoped(all_terms, sources);
+        let all_terms = self.scoped(all_terms, scope);
         let mut top = self.searcher.search(
             all_terms.as_ref(),
             &TopDocs::with_limit(limit).order_by_score(),
@@ -613,9 +614,9 @@ impl KeywordSnapshot<'_> {
         cancel.check()?;
         let count = if top.len() == limit {
             self.searcher
-                .search(self.scoped(any, sources).as_ref(), &Count)?
+                .search(self.scoped(any, scope).as_ref(), &Count)?
         } else {
-            let (fallback, count) = self.keyword(any, limit, sources)?;
+            let (fallback, count) = self.keyword(any, limit, scope)?;
             let strict = top
                 .iter()
                 .map(|&(_, address)| address)
@@ -730,18 +731,32 @@ impl KeywordSnapshot<'_> {
         ]
     }
 
-    fn scoped(&self, query: impl Query, sources: &[String]) -> Box<dyn Query> {
-        if sources.is_empty() {
-            return Box::new(query);
+    fn scoped(&self, query: impl Query, scope: SearchScope<'_>) -> Box<dyn Query> {
+        let mut parts: Vec<Box<dyn Query>> = vec![Box::new(query)];
+        if !scope.sources.is_empty() {
+            let terms = scope
+                .sources
+                .iter()
+                .map(|id| Term::from_field_text(self.index.source_id, id));
+            parts.push(Box::new(ConstScoreQuery::new(
+                Box::new(TermSetQuery::new(terms)),
+                0.0,
+            )));
         }
-        let terms = sources
-            .iter()
-            .map(|id| Term::from_field_text(self.index.source_id, id));
-        let filter = ConstScoreQuery::new(Box::new(TermSetQuery::new(terms)), 0.0);
-        Box::new(BooleanQuery::intersection(vec![
-            Box::new(query),
-            Box::new(filter),
-        ]))
+        if !scope.objects.is_empty() {
+            // The search units of a file carry its membership key.
+            let terms = scope.objects.iter().map(|(source, object)| {
+                Term::from_field_text(self.index.object_key, &membership_key(source, object))
+            });
+            parts.push(Box::new(ConstScoreQuery::new(
+                Box::new(TermSetQuery::new(terms)),
+                0.0,
+            )));
+        }
+        if parts.len() == 1 {
+            return parts.pop().expect("the query");
+        }
+        Box::new(BooleanQuery::intersection(parts))
     }
 
     pub fn object(&self, source_id: &str, object_id: &str) -> Result<Option<ReadOutcome>> {
@@ -783,7 +798,11 @@ impl KeywordSnapshot<'_> {
         if clauses.is_empty() {
             return Ok(None);
         }
-        let query = self.scoped(BooleanQuery::intersection(clauses), sources);
+        let scope = SearchScope {
+            sources,
+            objects: &[],
+        };
+        let query = self.scoped(BooleanQuery::intersection(clauses), scope);
         let weight = query.weight(EnableScoring::disabled_from_searcher(&self.searcher))?;
         for (ordinal, segment) in self.searcher.segment_readers().iter().enumerate() {
             cancel.check()?;
@@ -821,7 +840,11 @@ impl KeywordSnapshot<'_> {
             Term::from_field_text(self.index.object_key, key),
             IndexRecordOption::Basic,
         );
-        let query = self.scoped(query, sources);
+        let scope = SearchScope {
+            sources,
+            objects: &[],
+        };
+        let query = self.scoped(query, scope);
         let hits = self
             .searcher
             .search(query.as_ref(), &TopDocs::with_limit(1).order_by_score())?;
@@ -1042,6 +1065,15 @@ fn exact(field: Field, key: &str) -> TermQuery {
 
 fn object_key(id: &str, object_id: &str) -> String {
     format!("{id}:{}", blake3::hash(object_id.as_bytes()))
+}
+
+/// What a keyword search looks in: the sources, and within them the files, when given. Empty
+/// lists look everywhere.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SearchScope<'a> {
+    pub sources: &'a [String],
+    /// `(source, object)` of the files to search (docs/code.md 5.4).
+    pub objects: &'a [(String, String)],
 }
 
 fn membership_key(id: &str, object_id: &str) -> String {

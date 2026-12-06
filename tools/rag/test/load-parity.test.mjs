@@ -46,13 +46,18 @@ async function run(load, root, name, sources, routes, rounds = 2) {
   }
 }
 
-async function compare(t, files, routes = defaultRoutes(), options = {}) {
+async function setup(t, files) {
   const root = await mkdtemp(join(tmpdir(), 'knowledge-nest-load-parity-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
   const docs = join(root, 'docs');
   await mkdir(join(docs, 'sub'), { recursive: true });
   for (const [name, body] of files) await writeFile(join(docs, name), body);
   const sources = [{ id: 'docs', files: files.map(([name]) => ({ file: join(docs, name), objectId: name })) }];
+  return { root, sources };
+}
+
+async function compare(t, files, routes = defaultRoutes(), options = {}) {
+  const { root, sources } = await setup(t, files);
   const expected = await run(referenceLoad, root, 'old', sources, routes, options.rounds);
   const actual = await run(loadCorpus, root, 'new', sources, routes, options.rounds);
   assert.deepEqual(actual, expected);
@@ -74,18 +79,23 @@ test('loads text, HTML, duplicates and external commands like the JavaScript loa
   assert.match(result.outputs[0], /"warnings":\[\{"code":"EMPTY_EXTRACTION"/u);
 });
 
-test('reports read, decode and size failures like the JavaScript loader', async (t) => {
-  for (const files of [
-    [['ok.md', '# A\n'], ['bad.txt', Buffer.from([0xff, 0xfe])]],
-    [['big.md', 'x'.repeat(1024 * 1024 + 1)]],
-    [['ok.md', '# A\n'], ['fails.vsdx', 'x']],
+test('reports a failed command like the JavaScript loader, and skips files without text to index', async (t) => {
+  const routes = parserRoutes([
+    { name: 'loader.command', category: 'command', args: { match: ['*.vsdx'], command: [process.execPath, fixture, '{input}'], input: 'file',
+      output: 'markdown', env: { PARSER_MODE: 'fail' }, version: '1', timeout_ms: 20000, concurrency: 2 } },
+    { name: 'loader.auto', category: 'auto', args: { ocr: 'none' } },
+  ]);
+  const result = await compare(t, [['ok.md', '# A\n'], ['fails.vsdx', 'x']], routes, { rounds: 1 });
+  assert.match(result.outputs[0], /"error":"Could not load docs:/u);
+  // The JavaScript loader stopped at a file that is not UTF-8 or is over 1 MiB; it is now skipped
+  // and the others load (docs/code.md 3).
+  for (const [files, loaded] of [
+    [[['ok.md', '# A\n'], ['bad.txt', Buffer.from([0xff, 0xfe])]], ['ok.md']],
+    [[['big.md', 'x'.repeat(1024 * 1024 + 1)]], []],
   ]) {
-    const routes = parserRoutes([
-      { name: 'loader.command', category: 'command', args: { match: ['*.vsdx'], command: [process.execPath, fixture, '{input}'], input: 'file',
-        output: 'markdown', env: { PARSER_MODE: 'fail' }, version: '1', timeout_ms: 20000, concurrency: 2 } },
-      { name: 'loader.auto', category: 'auto', args: { ocr: 'none' } },
-    ]);
-    const result = await compare(t, files, routes, { rounds: 1 });
-    assert.match(result.outputs[0], /"error":"Could not load docs:/u);
+    const { root, sources } = await setup(t, files);
+    const { outputs } = await run(loadCorpus, root, 'new', sources, routes, 1);
+    const { groups } = JSON.parse(outputs[0]);
+    assert.deepEqual(groups[0][1].map(({ objectId }) => objectId), loaded);
   }
 });

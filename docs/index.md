@@ -20,6 +20,7 @@
  Snapshot（Documents）  ← 変換の最後の出力。ステージの名前 transform が指す
  index.keyword（モジュール）  → Snapshot（Bm25Index<tokenizer>）          作り方と、チャンクごとの語の並び
  index.vector（モジュール）   → Snapshot（VectorIndex<text, model, dims, metric>）  作り方と、チャンクごとのベクトル
+ index.outline（モジュール）  → Snapshot（OutlineIndex）                  作り方と、コードと Markdown のファイルごとの定義の一覧
  index.catalog（層）          → Snapshot（AttributeCatalog）              属性の一覧
  index.settings（層）         → Snapshot（SearchSettings）                設定ファイルの search
  index.bundle（層）           → Snapshot（Bundle<[索引の型, …]>）          検索に使うものの組
@@ -28,6 +29,7 @@
 | 部品 | 作る人 | 入力 | 出力 | ステップ |
 | --- | --- | --- | --- | --- |
 | `index.keyword`、`index.vector` | モジュール | `Documents` | 索引の型 | モジュールごとに1つ。どれも同じ `Documents` を受け取る |
+| `index.outline` | モジュール | 取り込みの `Documents`（チャンクの `Documents` の元） | `OutlineIndex` | 1つ。ファイルの全体から読む（4.3節） |
 | `index.catalog` | 層 | `Documents` | `AttributeCatalog` | 1つ |
 | `index.settings` | 層 | なし（設定の `search` を引数に取る） | `SearchSettings` | 1つ |
 | `index.bundle` | 層 | `SearchSettings`、`AttributeCatalog`、各索引 | `Bundle` | 1つ |
@@ -40,7 +42,8 @@
 
 | 型 | 型引数 | 一覧の項目 | 読む検索モジュール |
 | --- | --- | --- | --- |
-| `Bm25Index` | `tokenizer`（`lindera`、`trigram`、`word`） | 作り方、チャンクごとの語の並び | `retrieval.keyword` |
+| `Bm25Index` | `tokenizer`（`lindera`、`trigram`、`word`、`code`） | 作り方、チャンクごとの語の並び | `retrieval.keyword` |
+| `OutlineIndex` | なし | 作り方、コードと Markdown のファイルごとの定義の一覧 | `retrieval.outline`、`knowledge.tree`、`knowledge.grep`（[コードを扱う](code.md)） |
 | `VectorIndex` | 埋め込んだもの（`text`）、`model`、`dims`、`metric` | 作り方、チャンクごとのベクトル | `retrieval.vector` |
 | `AttributeCatalog` | なし | 属性の一覧のオブジェクト1件 | 属性を教える道具（`knowledge.attributes` など） |
 | `SearchSettings` | なし | 検索の設定のオブジェクト1件 | 検索の層 |
@@ -88,7 +91,40 @@ VectorIndex<text, ruri-v3, 768, cosine>
 - **モデルの中身の識別子が取れるときは、それも `ProcessId` に入れる。** 例えば Ollama の digest である。同じ名前のまま中身の変わったモデルで、古いベクトルを引かないためである。
 - **検索する本文がないチャンクも、空の特徴を持つ。** 番号をそろえるためである。
 
-### 4.3 番号
+### 4.3 定義の一覧
+
+`OutlineIndex` の一覧も、最初の項目が作り方で、2つ目からがファイルごとの定義の一覧である。番号の基準は、チャンクではなくファイルである。
+
+```
+OutlineIndex
+  一覧: [ 作り方, 定義の一覧（ファイル0）, 定義の一覧（ファイル1）, … ]
+```
+
+```rust
+pub struct Outline {
+    pub source: String,
+    pub path: String,
+    pub language: String,     // rust、python、markdown など
+    pub lines: u32,           // ファイルの行の数
+    pub definitions: Vec<Definition>,
+}
+
+pub struct Definition {
+    pub name: String,         // check
+    pub kind: String,         // function、method、class、struct、enum、interface、trait、impl、module、heading
+    pub label: String,        // fn check(&self) -> bool、## Setup。最初の行、120字まで
+    pub lines: [u32; 2],      // 1から数える。終わりの行を含む。直前のコメントを含む
+    pub parent: Option<u32>,  // 囲む定義の、この一覧での位置
+}
+```
+
+- **入力は、取り込んだ Document である。** チャンクではなく、ファイルの全体から読む。チャンクの `Documents` の元になった、取り込みの `Documents` のうち、`format` が `code` で、Tree-sitter で読める言語の文書と、`format` が `markdown` の文書を読む。読めない言語のコードと、ほかの文書は、一覧に入らない。
+- **Markdown は、見出しを `heading` の定義にする。** 範囲は、見出しの行から、同じかより上の段の次の見出しの前の行までである。囲む見出しを `parent` にする。読むのは、変換の `chunk.structure` と同じ pulldown-cmark で、コードの囲みの中の `#` は見出しにしない。
+- **作り方は、Tree-sitter と各言語の文法の版、pulldown-cmark の版である。** 定義の決め方は、変換の `chunk.code.tree_sitter` と共通である（[変換の層](transform.md) 7.7節）。
+- **ファイルごとに `Produced` を記録する。** `Produced { input: 取り込んだ Document, output: 定義の一覧 }` である。ファイルが変わらなければ、前の結果を引く。
+- **定義は、ファイルの中の位置の順に並べる。** 囲む定義は、囲まれる定義より前に来る。
+
+### 4.4 番号
 
 ```rust
 pub struct Slot(pub u32);          // チャンクの Documents の一覧での位置
@@ -171,6 +207,7 @@ Bundle<[Bm25Index<lindera>, VectorIndex<text, ruri-v3, 768, cosine>]>
 - **`index.bundle` は、組が正しいかを確かめる。**
   - 検索の設定の各検索モジュールに、型の合う索引がちょうど1つあること。なければ `TYPE_MISMATCH` で止める。
   - 索引がどれも同じチャンクの `Documents` から作られていること。RunLog のステップの入力でたどって確かめる。番号の意味をそろえるためである。
+  - `OutlineIndex` は、そのチャンクの `Documents` の元になった取り込みの `Documents` から作られていること。`OutlineIndex` は1つまでである。
 - **Bundle に入れないもの。** チャンクの `Documents` と取り込みの `Documents` は、RunLog の系譜でたどる（7.3節）。Bundle は「何でできているか」を表し、「何から作ったか」は RunLog だけが持つ。実体も入れない。
 
 ### 7.3 根拠のたどり方
@@ -246,11 +283,14 @@ Hit { slot: 5 }
 | --- | --- | --- |
 | `index.keyword` | `Bm25Index<tokenizer>` | `tokenizer`（既定 `lindera`）、`user_dictionary`、`short_query`、`backend`（既定 `tantivy`） |
 | `index.vector` | `VectorIndex<text, model, ?, cosine>` | `model`（必須）、`document_prefix`、`backend`（`exact` か `hannoy`。既定 `exact`）、`ef_construction`（hannoy）、`seed`（hannoy） |
+| `index.outline` | `OutlineIndex` | なし |
 
 - **名前にライブラリを付けない。** 取り込みのローダーと違い、どの実装でも作る特徴（語の並び、ベクトル）は同じで、違うのは実体だけだからである。実装は `backend` で選ぶ。
 - **`hannoy.index` と `hannoy.search` はなくす。** `hannoy.index` は `index.vector` の `backend: hannoy` に、`hannoy.search` は `retrieval.vector` になる。`ef_search` は `retrieval.vector` の引数になる。`nest validate` は、古い名前を新しい書き方を添えて誤りにする。
 - **同じモジュールを複数並べてよい。** `tokenizer` の違う2つの `index.keyword` を並べれば、Lindera と trigram の両方を引いて融合できる。辞書にない語、型番、略語の取りこぼしが減る。
 - **`metric` は、今は `cosine` だけである。**
+- **`tokenizer: code` は、識別子を分けて、全体も残す。** 英数字と `_` の続きを1つの識別子とし、小文字にした全体と、`_`、`-`、大文字の始まり、文字と数字の境目で分けた部分を、同じ位置に置く。例：`getUserName` → `getusername`、`get`、`user`、`name`。`pump_check` → `pump_check`、`pump`、`check`。識別子でない日本語などの続きは、`lindera` で分ける。問い合わせも同じ規則で分けるので、`pump_check` で探すと、全体の合う定義が上に来る。`display` で `displayName` も引ける。ソースコードのリポジトリのために使う（[コードを扱う](code.md)）。
+- **`index.outline` は、取り込んだコードの定義の一覧を作る**（4.3節）。名前にライブラリを付けないが、読むのはコードの Tree-sitter と、Markdown の見出しの pulldown-cmark だけである。別の読み方（ctags など）を足すときは、作り方に読み方を入れ、同じ型を作る。
 
 ## 11 今の範囲と、これから足す索引
 
@@ -259,6 +299,8 @@ Hit { slot: 5 }
 | Lindera の BM25 | `Bm25Index<lindera>` | 設計して実装する |
 | trigram の BM25 | `Bm25Index<trigram>` | 設計して実装する |
 | テキストのベクトル | `VectorIndex<text, …>` | 設計して実装する |
+| コードの識別子を分けた BM25 | `Bm25Index<code>` | 設計した。前の仕組みに入れる（[コードを扱う](code.md) 9節） |
+| コードの定義の一覧 | `OutlineIndex` | 前の仕組みに入れた（[コードを扱う](code.md) 9節） |
 | 学習した疎ベクトル（SPLADE、BGE-M3 の sparse） | `SparseIndex<model>` | 型の形だけ決める。チャンクごとの特徴（語と重み）を持ち、同じ番号で融合できる |
 | 想定質問のベクトル | `VectorIndex<questions, …>` | 型の形だけ決める。変換の doc2query と合わせる |
 | ColBERT、画像、要約の階層（RAPTOR）、語どうしのつながり（GraphRAG） | — | 未決事項に残す |

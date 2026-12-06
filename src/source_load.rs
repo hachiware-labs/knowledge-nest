@@ -79,9 +79,32 @@ pub trait Host: Sync {
 }
 
 pub struct Loaded {
-    /// One document per file, in input order.
+    /// One document per file read, in input order: the files in `unreadable` have none.
     pub documents: Vec<ConfigValue>,
     pub warnings: Vec<ConfigValue>,
+    /// The files that hold no text to index, by their position in the request, with the reason:
+    /// over the size limit, not UTF-8, or binary. The build goes on without them.
+    pub unreadable: Vec<(usize, String)>,
+}
+
+/// Why a file was not loaded.
+enum Failure {
+    /// The file holds no text to index; it is skipped.
+    Unreadable(String),
+    /// The load failed; the build stops.
+    Error(String),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::Error(message)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Self::Error(message.to_owned())
+    }
 }
 
 fn yes() -> bool {
@@ -365,7 +388,9 @@ pub fn load(
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let completed = AtomicUsize::new(0);
-    let results: Vec<Mutex<Option<Result<ConfigValue, LoadError>>>> =
+    // A file read gives its document, or the reason it holds no text to index.
+    #[allow(clippy::type_complexity)]
+    let results: Vec<Mutex<Option<Result<Result<ConfigValue, String>, LoadError>>>> =
         request.files.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -381,8 +406,10 @@ pub fn load(
                             aborted: true,
                         })
                     } else {
-                        load_one(request, file, &writer, &commands, &slots, cancel).map_err(
-                            |message| LoadError {
+                        match load_one(request, file, &writer, &commands, &slots, cancel) {
+                            Ok(document) => Ok(Ok(document)),
+                            Err(Failure::Unreadable(reason)) => Ok(Err(reason)),
+                            Err(Failure::Error(message)) => Err(LoadError {
                                 message: if message.starts_with("Could not load ") {
                                     message
                                 } else {
@@ -392,8 +419,8 @@ pub fn load(
                                     )
                                 },
                                 aborted: false,
-                            },
-                        )
+                            }),
+                        }
                     };
                     // A parser that stopped because of cancellation reports the cancellation.
                     let result = match result {
@@ -420,9 +447,12 @@ pub fn load(
     let flushed = writer.flush();
     let mut documents = Vec::new();
     let mut warnings = Vec::new();
-    for (file, slot) in request.files.iter().zip(results) {
+    let mut unreadable = Vec::new();
+    for (index, (file, slot)) in request.files.iter().zip(results).enumerate() {
         match slot.into_inner().ok().flatten() {
-            Some(Ok(document)) => {
+            // Listed with the files skipped, with its reason, not warned of twice.
+            Some(Ok(Err(reason))) => unreadable.push((index, reason)),
+            Some(Ok(Ok(document))) => {
                 let empty = document
                     .get("content")
                     .and_then(ConfigValue::as_str)
@@ -454,6 +484,7 @@ pub fn load(
     Ok(Loaded {
         documents,
         warnings,
+        unreadable,
     })
 }
 
@@ -464,7 +495,7 @@ fn load_one(
     commands: &Commands,
     slots: &Slots,
     cancel: &Cancellation,
-) -> Result<ConfigValue, String> {
+) -> Result<ConfigValue, Failure> {
     let command = match &file.command {
         Some(value) => {
             let module = value
@@ -479,7 +510,7 @@ fn load_one(
         }
         None => None,
     };
-    let limit = if file.kind == "text" {
+    let limit = if file.kind == "text" || file.kind == "code" {
         TEXT_LIMIT
     } else {
         CONVERTED_LIMIT
@@ -487,10 +518,12 @@ fn load_one(
     let read =
         read_source_file(std::path::Path::new(&file.file), limit).map_err(
             |failure| match failure {
-                ReadFailure::TooLarge => format!("Source file exceeds {} MiB", limit / TEXT_LIMIT),
+                ReadFailure::TooLarge => {
+                    Failure::Unreadable(format!("Source file exceeds {} MiB", limit / TEXT_LIMIT))
+                }
                 ReadFailure::Changed => "A source file changed while it was being indexed".into(),
                 ReadFailure::NotFile => "Expected a local file".into(),
-                ReadFailure::Io(message) => message,
+                ReadFailure::Io(message) => message.into(),
             },
         )?;
     let extension = extension(&file.file);
@@ -505,7 +538,12 @@ fn load_one(
         ])),
         None => {
             let mut parts = vec![
-                string("loader.auto-v1"),
+                // loader.code reads the same bytes as code: a change of loader reads them again.
+                string(if file.kind == "code" {
+                    "loader.code-v1"
+                } else {
+                    "loader.auto-v1"
+                }),
                 string(&file.id),
                 string(&file.object_id),
                 string(&extension),
@@ -546,12 +584,18 @@ fn load_one(
         // The same file at another path: the version covers the URL, so save a revision for it.
         assign(&mut entries, "url", Some(string(&url)));
         assign(&mut entries, "version", None);
-        return save(writer, file, key, ConfigValue::Object(entries), None);
+        return Ok(save(writer, file, key, ConfigValue::Object(entries), None)?);
     }
-    let parsed = if file.kind == "text" {
-        let content = std::str::from_utf8(&read.bytes)
-            .map_err(|_| "The encoded data was not valid for encoding utf-8".to_owned())?;
-        let format = if extension == ".md" || extension == ".markdown" {
+    let parsed = if file.kind == "text" || file.kind == "code" {
+        let content = std::str::from_utf8(&read.bytes).map_err(|_| {
+            Failure::Unreadable("The encoded data was not valid for encoding utf-8".into())
+        })?;
+        if content.contains('\0') {
+            return Err(Failure::Unreadable("The file holds binary data".into()));
+        }
+        let format = if file.kind == "code" {
+            "code"
+        } else if extension == ".md" || extension == ".markdown" {
             "markdown"
         } else {
             "text"
@@ -602,14 +646,14 @@ fn load_one(
     } else if file.kind == "office" {
         crate::office::parse(&read.bytes, base_name(&file.file))?
     } else {
-        return Err(format!("No parser reads {} files", file.kind));
+        return Err(format!("No parser reads {} files", file.kind).into());
     };
     let content = parsed
         .get("content")
         .and_then(ConfigValue::as_str)
         .ok_or("Parser returned no text")?;
     if content.len() > TEXT_LIMIT as usize {
-        return Err("Extracted text exceeds 1 MiB".into());
+        return Err(Failure::Unreadable("Extracted text exceeds 1 MiB".into()));
     }
     let mut corpus = Vec::new();
     for name in ["locations", "parser"] {
@@ -640,6 +684,7 @@ fn load_one(
         (request.text_originals || file.kind != "text")
             .then(|| (hash, read.bytes, format!("{}:{}", file.id, file.object_id))),
     )
+    .map_err(Failure::Error)
 }
 
 /// Queues the corpus revision and cache row of an extraction result, and returns the result with
@@ -770,14 +815,29 @@ mod tests {
             moved.documents[0].get("content"),
             loaded.documents[0].get("content")
         );
-        let error = load(&request(vec![file("bad.txt", "text")]), &Html, &cancel)
-            .err()
-            .unwrap();
+        // A file without text to index is skipped with its reason; the others still load.
+        std::fs::write(root.path().join("binary.txt"), b"a\0b").unwrap();
+        let skipped = load(
+            &request(vec![
+                file("bad.txt", "text"),
+                file("a.md", "text"),
+                file("binary.txt", "text"),
+            ]),
+            &Html,
+            &cancel,
+        )
+        .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(skipped.documents.len(), 1);
         assert_eq!(
-            error.message,
-            "Could not load docs:bad.txt. The encoded data was not valid for encoding utf-8"
+            skipped.unreadable,
+            [
+                (
+                    0,
+                    "The encoded data was not valid for encoding utf-8".to_owned()
+                ),
+                (2, "The file holds binary data".to_owned()),
+            ]
         );
-        assert!(!error.aborted);
         let aborted = Cancellation::default();
         aborted.abort();
         let error = load(&request(vec![file("a.md", "text")]), &Html, &aborted)
@@ -786,10 +846,10 @@ mod tests {
         assert!(error.aborted);
         let large = "x".repeat(TEXT_LIMIT as usize + 1);
         std::fs::write(root.path().join("big.md"), large).unwrap();
-        let error = load(&request(vec![file("big.md", "text")]), &Html, &cancel)
-            .err()
-            .unwrap();
-        assert!(error.message.ends_with("Source file exceeds 1 MiB"));
+        let big = load(&request(vec![file("big.md", "text")]), &Html, &cancel)
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert!(big.documents.is_empty());
+        assert_eq!(big.unreadable[0].1, "Source file exceeds 1 MiB");
     }
 
     #[test]

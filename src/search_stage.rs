@@ -31,6 +31,9 @@ pub struct SearchSettings {
     pub budget_chars: Option<f64>,
     #[serde(default)]
     pub source_ids: Option<Vec<String>>,
+    /// `(source, path)` of the files to search: the `path` of a code search (docs/code.md 5.4).
+    #[serde(default)]
+    pub objects: Option<Vec<(String, String)>>,
     /// The build manifest.
     pub build: ConfigValue,
     /// `modelSetting` of each `rerank.model`, in plan order.
@@ -249,6 +252,18 @@ pub fn search_config_id(request: &SearchSettings, with_options: bool) -> String 
             options.push((
                 "sourceIds".into(),
                 ConfigValue::Array(unique.into_iter().map(|id| text(id)).collect()),
+            ));
+        }
+        if let Some(objects) = &request.objects {
+            let mut keys: Vec<String> = objects
+                .iter()
+                .map(|(source, object)| format!("{source}:{object}"))
+                .collect();
+            keys.sort_by(|a, b| utf16_order(a, b));
+            keys.dedup();
+            options.push((
+                "objects".into(),
+                ConfigValue::Array(keys.iter().map(|key| text(key)).collect()),
             ));
         }
     }
@@ -521,12 +536,16 @@ fn keyword(
     if limit.fract() != 0.0 || !(1.0..=100.0).contains(&limit) {
         return Err(argument("limit must be an integer between 1 and 100"));
     }
+    let scope = crate::engine::SearchScope {
+        sources: request.settings.source_ids.as_deref().unwrap_or_default(),
+        objects: request.settings.objects.as_deref().unwrap_or_default(),
+    };
     let outcome = database
-        .search_long(
+        .search_in(
             query,
             Some(limit as usize),
             Some(RetrievalMethod::Keyword),
-            request.settings.source_ids.as_deref().unwrap_or_default(),
+            scope,
             long,
             cancel,
         )
@@ -646,16 +665,33 @@ fn vector(search: &VectorSearch<'_>, cancel: &Cancellation) -> Result<Found, Sta
     let directory = Path::new(&request.directory);
     let metadata = vectors.load(directory)?;
     let entries = items(field(&metadata, "entries"));
-    let positions: Option<Vec<usize>> = request.settings.source_ids.as_ref().map(|ids| {
-        let sources: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let sources: Option<HashSet<&str>> = request
+        .settings
+        .source_ids
+        .as_ref()
+        .map(|ids| ids.iter().map(String::as_str).collect());
+    let objects: Option<HashSet<(&str, &str)>> = request.settings.objects.as_ref().map(|objects| {
+        objects
+            .iter()
+            .map(|(source, object)| (source.as_str(), object.as_str()))
+            .collect()
+    });
+    let positions: Option<Vec<usize>> = (sources.is_some() || objects.is_some()).then(|| {
         entries
             .iter()
             .enumerate()
             .filter(|(_, entry)| {
-                field(entry, "evidence")
-                    .and_then(|evidence| field(evidence, "source"))
-                    .and_then(|source| string_field(source, "sourceId"))
-                    .is_some_and(|id| sources.contains(id))
+                let source =
+                    field(entry, "evidence").and_then(|evidence| field(evidence, "source"));
+                let id = source.and_then(|source| string_field(source, "sourceId"));
+                let object = source.and_then(|source| string_field(source, "objectId"));
+                sources
+                    .as_ref()
+                    .is_none_or(|sources| id.is_some_and(|id| sources.contains(id)))
+                    && objects.as_ref().is_none_or(|objects| {
+                        id.zip(object)
+                            .is_some_and(|(id, object)| objects.contains(&(id, object)))
+                    })
             })
             .map(|(i, _)| i)
             .collect()

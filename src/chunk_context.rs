@@ -421,6 +421,17 @@ pub(crate) fn apply(
         let ConfigValue::Object(entries) = chunk else {
             continue;
         };
+        // A chunk of code has its definitions from chunk.code.tree_sitter: keep them, and add
+        // the description only (docs/transform.md 7.9).
+        if let Some((_, ConfigValue::Object(context))) =
+            entries.iter_mut().find(|(name, _)| name == "context")
+        {
+            context.retain(|(name, _)| name != "text");
+            if let Some(description) = description {
+                context.push(("text".into(), ConfigValue::String(description)));
+            }
+            continue;
+        }
         if let Some(innermost) = path.last()
             && let Some((_, heading)) = entries.iter_mut().find(|(name, _)| name == "heading")
             && heading.as_str().is_some_and(str::is_empty)

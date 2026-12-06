@@ -126,6 +126,9 @@ test('writes search results for a model, and reads any lines of a document by a 
   ].join('\n'));
   // The whole document, and what is left when it does not fit.
   assert.match((await read({ ref: 'docs:valve.md' })).content[0].text, /^docs:valve\.md#L1-10 \(10 lines/u);
+  // A ref wins over evidence a model filled with empty values.
+  const empty = { source: { sourceId: 'docs', objectId: '', url: '', version: '', modifiedAtMs: null }, range: { startLine: 1, endLine: 1 }, acquiredAtMs: 0 };
+  assert.match((await read({ ref: 'docs:valve.md#L9', evidence: empty })).content[0].text, /^docs:valve\.md#L9-9 /u);
   assert.match((await read({ ref: 'docs:valve.md', max_chars: 100 })).content[0].text,
     /\n… stopped at L(\d+) to stay within 100 characters\. Read on with docs:valve\.md#L\d+-10\.\n$/u);
   // What cannot be read says what can.

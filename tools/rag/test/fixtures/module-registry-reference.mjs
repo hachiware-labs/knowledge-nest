@@ -17,8 +17,9 @@ register('source.filesystem', 'source', 'source', 'project', 'files', {
 }, 'Scan a local folder.', (input, args, ctx) => ctx.scan(input, args, ctx));
 // Parsers are matched in the written order. loader.auto is the fallback and is matched last.
 const match = z.array(z.string().min(1)).min(1).optional();
+// unsupported: text came after the JavaScript implementation; the reference follows the Rust one.
 register('loader.auto', 'source', 'parser', 'files', 'corpus', {
-  unsupported: choice(['error', 'skip'], 'error'), ocr: choice(['none', 'loader.ocr'], 'none'),
+  unsupported: choice(['error', 'skip', 'text'], 'error'), ocr: choice(['none', 'loader.ocr'], 'none'),
 }, 'Route files that no other parser claimed by format, and extract the text and source positions.',
 (input, args, ctx) => ctx.load(input, { ...args, category: 'auto' }, ctx));
 for (const [category, description] of Object.entries({
@@ -30,6 +31,9 @@ for (const [category, description] of Object.entries({
     unsupported: choice(['error', 'skip'], 'error'), match,
   }, description, (input, args, ctx) => ctx.load(input, { ...args, category }, ctx));
 }
+// loader.code came after the JavaScript implementation; the reference follows the Rust one.
+register('loader.code', 'source', 'parser', 'files', 'corpus', { match },
+  'Read source code in the languages chunk.code.tree_sitter reads, as code.', () => undefined);
 // The loaders of the extract stage on the framework (docs/extract.md), which nest source runs.
 for (const [name, description] of Object.entries({
   'loader.html.scraper': 'Read the main content of HTML pages with scraper.',
@@ -65,6 +69,10 @@ register('loader.command', 'source', 'parser', 'files', 'corpus', {
 register('text.normalize', 'transform', 'preprocess', 'corpus', 'corpus', {
   unicode: choice(['nfkc', 'none'], 'nfkc'),
 }, 'Normalize text while preserving original positions.', (input, args) => ({ ...input, unicode: args.unicode }));
+register('chunk.code.tree_sitter', 'transform', 'preprocess', 'corpus', 'corpus', {
+  max_chars: integer(1, 1048576, 1600),
+}, 'Split code at functions, classes and other syntax units, with the definitions around each chunk as its context.',
+(input) => input);
 register('chunk.length', 'transform', 'chunk', 'corpus', 'chunks', {
   unit: choice(['characters'], 'characters'), size: integer(1, 1048576, 800), overlap: integer(0, 1048575, 100),
 }, 'Split into overlapping character windows.', (input, args, ctx) => ctx.chunk(input, args));
@@ -88,6 +96,10 @@ register('index.keyword', 'index', 'index', 'chunks', 'index', {
   user_dictionary: z.string().trim().min(1).nullable().optional(),
   short_query: z.enum(['bigram', 'none']).optional(),
 }, 'Build the BM25 keyword index.', (input, args, ctx) => ctx.index(input, args));
+// index.outline came after the JavaScript implementation; the reference follows the Rust one.
+register('index.outline', 'index', 'index', 'chunks', 'index', {},
+  'List the definitions of each code file and the headings of each Markdown file, which knowledge.tree and knowledge.grep show.',
+  (input) => input);
 // The arguments below that have no default came after the zod registry; they are written here as
 // the Rust registry reads them.
 const prefix = z.string().min(1).optional();

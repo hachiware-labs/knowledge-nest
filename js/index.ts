@@ -386,7 +386,8 @@ export class KnowledgeNest {
   /**
    * Load source files for the source stage: read, hash, look up the extraction cache in state.sqlite,
    * and parse every file kind (text, HTML, Office, PDF, OCR and loader.command), store originals and
-   * cache rows. Documents keep the input order.
+   * cache rows. Documents keep the input order; the files without text to index are skipped and
+   * listed in `unreadable`.
    */
   static async loadCorpus(request: LoadCorpusRequest, host: LoadCorpusHost = {}, { signal }: OperationOptions = {}): Promise<LoadedCorpus> {
     const text = await cancellable(signal, (cancel) => native().loadCorpus(JSON.stringify(request), hostCallback(host), cancel));

@@ -176,8 +176,14 @@ export interface LoadCorpusHost {
 }
 
 export interface LoadedCorpus {
+  /** One document per file read, in input order: the files in `unreadable` have none. */
   documents: Record<string, unknown>[];
   warnings: { code: string; section: string; module: string; target: string; message: string }[];
+  /**
+   * The files that hold no text to index, as `[position in files, reason]`: over the size limit,
+   * not UTF-8, or binary. They are skipped, and the others still load.
+   */
+  unreadable: [number, string][];
 }
 
 /** The managed LightOnOCR runtime: Python, the server script, the model folder and its name. */

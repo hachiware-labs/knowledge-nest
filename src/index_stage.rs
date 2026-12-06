@@ -653,6 +653,13 @@ pub fn run(
     if let (Some(settings), Some(vector)) = (embedder, &request.vector) {
         parts.extend([text("index.vector-v1"), vector.clone(), settings.identity()]);
     }
+    // index.outline writes the outlines of the documents next to the index (docs/code.md 3).
+    let outline = items(Some(&request.construction))
+        .iter()
+        .any(|step| string_field(step, "use") == Some("index.outline"));
+    if outline {
+        parts.push(text(&crate::outline::version()));
+    }
     let index_config_id = digest("cfg", &ConfigValue::Array(parts));
     let config_id = digest(
         "cfg",
@@ -713,6 +720,7 @@ pub fn run(
             Some(index) => {
                 let directory = artifacts.join(index);
                 index_exists(&directory, cancel)?
+                    && (!outline || directory.join(crate::outline::FILE).exists())
                     && (embedder.is_none()
                         || directory.join("vectors.json").exists()
                             && (saved
@@ -914,6 +922,9 @@ pub fn run(
                         _ => None,
                     }
                 };
+                if outline {
+                    write_outlines(&location, cancel)?;
+                }
                 let documents = KnowledgeBase::inspect_index(&location, cancel)
                     .map_err(StageError::native)?
                     .map_or(0, |status| status.searchable_documents);
@@ -1166,6 +1177,33 @@ struct VectorBuild<'a> {
 
 /// Embeds every chunk (through the `embeddings` cache), writes `vectors.json` and the backend's
 /// files, and returns the `vector` field of the build manifest.
+/// `index.outline`: the outlines of the documents of the index at `location`, read whole, written
+/// next to it (docs/index.md 4.3).
+fn write_outlines(location: &Path, cancel: &Cancellation) -> Result<(), StageError> {
+    let database = KnowledgeBase::open(location, cancel).map_err(StageError::native)?;
+    let snapshot = database
+        .snapshot_documents(cancel)
+        .map_err(StageError::native)?;
+    let mut files = Vec::new();
+    for document in &snapshot.documents {
+        cancel.check().map_err(StageError::native)?;
+        let source = &document.evidence.source;
+        files.extend(crate::outline::read(
+            &source.source_id,
+            &source.object_id,
+            &document.content,
+        ));
+    }
+    files.sort_by(|a, b| (&a.source, &a.path).cmp(&(&b.source, &b.path)));
+    let index = crate::outline::OutlineIndex {
+        version: crate::outline::version(),
+        files,
+    };
+    let bytes = serde_json::to_vec(&index)
+        .map_err(|error| StageError::plain(format!("Could not write the outlines: {error}")))?;
+    atomic_write(&location.join(crate::outline::FILE), &bytes)
+}
+
 fn build_vectors(build: &VectorBuild<'_>) -> Result<ConfigValue, StageError> {
     let identity = sha256_hex(build.embedder.identity().to_js_json().as_bytes());
     let mut entries = Vec::new();

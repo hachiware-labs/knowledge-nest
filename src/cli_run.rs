@@ -1754,7 +1754,16 @@ fn initialize(
             value: &value,
         },
     )?;
-    let mut config = if is_search_project(kind) {
+    if parsed.flag("code") && kind != "mcp" {
+        return Err(CliError::new(
+            2,
+            "INVALID_ARGUMENT",
+            "--code is for nest init mcp.",
+        ));
+    }
+    let mut config = if parsed.flag("code") {
+        crate::cli_tools::code_template(&path)
+    } else if is_search_project(kind) {
         crate::cli_tools::rag_template(kind, &path, embedding.as_ref(), llm.as_ref())
     } else {
         crate::cli_tools::wiki_template(
@@ -2144,6 +2153,7 @@ fn source_settings(
             }
             "loader.auto" => "auto",
             "loader.text" => "text",
+            "loader.code" => "code",
             "loader.office" => "office",
             "loader.pdf" => "pdf",
             "loader.ocr" => "ocr",
@@ -2181,6 +2191,12 @@ fn source_settings(
             let reads = *category == "ocr"
                 || (*category == "auto" && string_field(args, "ocr") == Some("loader.ocr"));
             entries.push(("ocr", ConfigValue::Bool(reads)));
+            entries.push((
+                "text",
+                ConfigValue::Bool(
+                    *category == "auto" && string_field(args, "unsupported") == Some("text"),
+                ),
+            ));
             object(entries)
         })
         .collect();

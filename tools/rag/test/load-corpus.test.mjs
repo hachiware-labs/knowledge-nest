@@ -26,7 +26,7 @@ async function fixture(t, files) {
   const artifacts = join(root, 'artifacts');
   const load = () => loadCorpus(sources, { artifacts, state, corpus: join(root, 'corpus') }, [], [], db, false, defaultRoutes(), undefined, root);
   const shared = join(artifacts, 'originals', 'shared');
-  return { db, load, shared };
+  return { db, docs, load, shared };
 }
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
@@ -48,9 +48,19 @@ test('reads more files than one native batch and stores each original once', asy
   assert.deepEqual(again, documents.map((document) => JSON.parse(JSON.stringify(document))));
 });
 
-test('keeps the originals and cache rows of files read before a failure', async (t) => {
+test('skips a file without text to index and loads the others', async (t) => {
   const { db, load, shared } = await fixture(t, [['a.md', '# A\n'], ['b.md', '# B\n'], ['c.txt', Buffer.from([0xff])]]);
-  await assert.rejects(load(), /Could not load docs:c\.txt\. The encoded data was not valid/u);
+  const [[, documents]] = await load();
+  assert.deepEqual(documents.map(({ objectId }) => objectId), ['a.md', 'b.md']);
+  assert.deepEqual((await readdir(shared)).sort(), [sha256('# A\n') + '.bin', sha256('# B\n') + '.bin'].sort());
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM extractions').get().count, 2);
+});
+
+test('keeps the originals and cache rows of files read before a failure', async (t) => {
+  const { db, docs, load, shared } = await fixture(t, [['a.md', '# A\n'], ['b.md', '# B\n'], ['c.txt', '# C\n']]);
+  // A file that cannot be read at all stops the load, unlike one without text to index.
+  await rm(join(docs, 'c.txt'));
+  await assert.rejects(load(), /Could not load docs:c\.txt\./u);
   assert.deepEqual((await readdir(shared)).sort(), [sha256('# A\n') + '.bin', sha256('# B\n') + '.bin'].sort());
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM extractions').get().count, 2);
 });

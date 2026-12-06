@@ -43,6 +43,8 @@ mod adoption;
 #[cfg(any(feature = "node", test))]
 mod build_stage;
 #[cfg(any(feature = "node", test))]
+mod chunk_code;
+#[cfg(any(feature = "node", test))]
 mod chunk_context;
 #[cfg(any(feature = "node", test))]
 mod cli_args;
@@ -94,6 +96,10 @@ mod mcp;
 mod node;
 #[cfg(any(feature = "node", test))]
 mod ocr;
+#[cfg(any(feature = "node", test))]
+mod outline;
+#[cfg(any(feature = "node", test))]
+mod code_tools;
 #[cfg(any(feature = "node", test))]
 mod office;
 #[cfg(any(feature = "node", test))]
@@ -328,9 +334,26 @@ impl KnowledgeBase {
         long: LongQuery,
         cancel: &Cancellation,
     ) -> Result<SearchOutcome> {
+        let scope = engine::SearchScope {
+            sources: source_ids,
+            objects: &[],
+        };
+        self.search_in(query, limit, method, scope, long, cancel)
+    }
+
+    /// A search within sources and, when given, files (docs/code.md 5.4).
+    pub(crate) fn search_in(
+        &self,
+        query: &str,
+        limit: Option<usize>,
+        method: Option<RetrievalMethod>,
+        scope: engine::SearchScope<'_>,
+        long: LongQuery,
+        cancel: &Cancellation,
+    ) -> Result<SearchOutcome> {
         let start = Instant::now();
         cancel.check()?;
-        source::validate_scope(source_ids)?;
+        source::validate_scope(scope.sources)?;
         let (plan_id, method, default_limit) = match method {
             Some(method) => (method.plan_id().into(), method, DEFAULT_LIMIT),
             None => self.plans.active_route()?,
@@ -342,7 +365,7 @@ impl KnowledgeBase {
         let (hits, total_hits) = self
             .index
             .snapshot()
-            .search_scoped(method, query, limit, source_ids, long, cancel)?;
+            .search_scoped(method, query, limit, scope, long, cancel)?;
         cancel.check()?;
         Ok(SearchOutcome {
             hits,

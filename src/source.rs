@@ -83,6 +83,7 @@ pub(crate) struct SourceObject {
     pub content: String,
     pub metadata: CorpusMetadata,
     pub parsed_version: String,
+    format: DocumentFormat,
     markdown: bool,
     chunks: Option<Vec<DocumentChunk>>,
 }
@@ -127,16 +128,13 @@ impl SourceObject {
             metadata,
             parsed_version,
             markdown: matches!(format, DocumentFormat::Markdown),
+            format,
             chunks,
         })
     }
 
     pub fn format(&self) -> DocumentFormat {
-        if self.markdown {
-            DocumentFormat::Markdown
-        } else {
-            DocumentFormat::Text
-        }
+        self.format
     }
 
     pub fn units(

@@ -40,16 +40,18 @@
 
 ```rust
 pub struct FileEntry {
-    pub source: String,   // どの源か
-    pub path: String,     // 源の中の場所
+    pub source: String,             // どの源か
+    pub path: String,               // 源の中の場所
     pub size: u64,
-    pub modified: Millis,
+    pub modified: Option<Millis>,   // 更新日時。源が持たなければ無し
+    pub digest: Option<String>,     // 中身の ID。源が持てば入れる（Git の blob の ID など）
 }
 ```
 
-- **`Source` は、大きさと更新日時を読むだけである。** 中身は読まない。
-- **原本は保管しない。** ObjectStore に入るのは `FileEntry` だけである。中身は、ローダーが元の場所から読む。
-- **変わったかどうかは、`FileEntry` のオブジェクトで分かる。** 4つの値のどれかが変われば、別のオブジェクトになる。ファイルを動かしても、更新日時が変わっても、読み直す。
+- **`Source` は、大きさと更新日時か中身の ID を読むだけである。** 中身は読まない。
+- **原本は保管しない。** ObjectStore に入るのは `FileEntry` だけである。中身は、ローダーが元の場所から読む（4.1節）。
+- **変わったかどうかは、`FileEntry` のオブジェクトで分かる。** 値のどれかが変われば、別のオブジェクトになる。ファイルを動かしても、更新日時が変わっても、読み直す。
+- **中身の ID を持てる源は、更新日時を入れない。** `source.git` は blob の ID を `digest` に入れ、`modified` は無しにする。取得し直すたびに変わる時刻を入れると、中身が同じファイルまで読み直すためである（[コードを扱う](code.md) 3.1節）。`source.filesystem` は今までどおり更新日時を入れ、`digest` は無しにする。
 - **属性は `FileEntry` に入れない。** 入れると、属性を書き換えただけで全ファイルを読み直すことになる（6.2節）。
 
 ### 3.2 Document
@@ -89,8 +91,13 @@ pub struct Content {
 Source: （引数） → Snapshot（FileEntry[]）
 ```
 
+```
+Source::read: FileEntry → バイト列
+```
+
 - 走査した結果を `FileEntry` の一覧として返す。
-- 源が複数あるときは、源ごとに1つのステップにする（12節の未決事項）。
+- **`FileEntry` の中身を読む口も持つ。** ローダーは、この口から中身を読む。ファイルのフォルダか、Git のキャッシュかを、ローダーは知らなくてよい。
+- 源が複数あるときは、源ごとに1つのステップにする（12節の未決事項）。ただし `source.git` は、1つのステップで複数のリポジトリの `FileEntry` を返し、`FileEntry.source` で分ける（[コードを扱う](code.md) 3.1節）。
 
 ### 4.2 select
 
@@ -259,6 +266,7 @@ source:
 | モジュール | 型 | 既定の規則 | 規則を書いたときの使い道 |
 | --- | --- | --- | --- |
 | `source.filesystem` | `Source` | — | — |
+| `source.git` | `Source` | — | — |
 | `loader.text` | `Loader`（Document） | `.txt`、`.md`、`.markdown` | — |
 | `loader.html.scraper` | `Loader`（Document） | `.html`、`.htm` | — |
 | `loader.pdf.pdf_oxide` | `Loader`（Document） | `.pdf` | — |
@@ -273,6 +281,9 @@ source:
 - `loader.text` は HTML を読まない。HTML は `loader.html.scraper` が読む。
 - **`loader.code` は、ソースコードを UTF-8 のテキストとして読み、`format` を `code` にする。** 変換では、`chunk.code.tree_sitter` が構文で分ける。
 - **`loader.code` は `loader.auto` に入れない。** リポジトリの生成物（`dist/` の JavaScript など）まで取り込まないためである。ソースコードを取り込むときは、`loader.code` を並べる。`match` を書かなければ、既定の規則で読む（5節）。
+- **`source.git` は、リモートの Git のリポジトリを取得して走査する。** 引数は `repos`（`url`、`branch` か `tag` か `tags`、`id`、`exclude` の並び）と `exclude` である。`tags` は、合うタグごとに源（`<id>@<タグ>`）を分けて返す。点で始まる名前も走査するので、`exclude` のパターンの `*` と `**` は、点で始まる名前にも合う（minimatch の `dot: true`）。`node_modules` は、書かなくても走査しない。取得は `git` のコマンドに任せ、認証は利用者の Git の設定を使う。詳しくは [コードを扱う](code.md) 3.1節にある。
+- **`source.filesystem` は、名前が点で始まるもの、`node_modules`、シンボリックリンクを走査しない。** 引数の `exclude` は、これに足して除く。
+- **`source.filesystem` は、引数 `gitignore`（既定 `false`）を持つ。** `true` なら、走査する場所とその下の `.gitignore` と、`.git/info/exclude` に書かれたファイルを走査しない。書き方は Git と同じである。リポジトリのビルドの生成物や、取り込んだ外のライブラリを除くためである。`nest init mcp --code` は `true` にする（[コードを扱う](code.md) 7節）。
 - PDF 専用の高度なローダーは、「細かく読み分けたいなら独自のローダーを作る」の最初の例である。図がグラフなら文章にする、といった読み方も、この位置で考える。
 
 ## 9 ライブラリの一覧
@@ -280,6 +291,7 @@ source:
 | ライブラリ | 版 | 使うモジュール |
 | --- | --- | --- |
 | walkdir | 2 | `source.filesystem` |
+| git（コマンド） | — | `source.git`。crate ではなく、利用者の `git` を呼ぶ |
 | scraper | 0.27 | `loader.html.scraper` |
 | pdf_oxide | =0.3.78 | `loader.pdf.pdf_oxide`。OCR のページの画像化の土台にも使う |
 | docling（docling-core） | =2.67.1 | `loader.document.docling` |
@@ -303,7 +315,7 @@ source:
 | 比べた結果 | 意味 |
 | --- | --- |
 | 追加 | 新しい走査にあり、`files` にない |
-| 更新 | 両方にあり、`FileEntry` のオブジェクトが違う（大きさか更新日時が違う） |
+| 更新 | 両方にあり、`FileEntry` のオブジェクトが違う（大きさ、更新日時、中身の ID のどれかが違う） |
 | 削除 | `files` にあり、新しい走査にない |
 
 - **比べた結果は保管しない。** 2つの `Files` から、いつでも出せるからである。
@@ -325,11 +337,13 @@ source:
 
 - **`nest source` だけが新しい仕組みで動く。** `nest build` の取り込みは、変換を移すまで前の仕組みのままである。保管はフレームワークの既定（`.knowledge-nest/nest.sqlite`）に置く。
 - **型は `Files` と `Documents` である。** `Files` の項目は `FileEntry`、`Documents` の項目は `Document` である。
-- **まだ実装していないもの。** `Document` の `origin`、`context`、`attributes`、frontmatter の読み取り、層の `attributes` のステップ、`loader.code`。今の `Document` は `source`、`path`、`content` だけを持つ。
+- **まだ実装していないもの。** `Document` の `origin`、`context`、`attributes`、frontmatter の読み取り、層の `attributes` のステップ、`loader.code`、`source.filesystem` の `gitignore`。今の `Document` は `source`、`path`、`content` だけを持つ。
+- **`loader.code` は、前の仕組み（`nest build`）に入れた。** 既定の規則は [変換の層](transform.md) 7.7節の拡張子で、UTF-8 のテキストとして読み、`format` を `code` にする。1 MiB の上限は `loader.text` と同じである。`loader.auto` より先に照らすので、`loader.auto` が `text` として読んでいた `.rs` や `.py` なども、`loader.code` を並べれば `code` として読む。
 - **ステップの並び。** `source.filesystem`、ローダーごとの `extract.select` とローダー、最後に `extract.collect` の順に並べる。ローダーは `loader.text#1` のように、書いた順の番号で区別する。
 - **既定の規則に入るローダー。** `match` を書かずに並べたローダーと、`loader.auto` があるときの組み込みのローダーである。`loader.auto` は、準備の要る OCR と、既定の規則を持たない `loader.command` を入れない。
-- **どのローダーにも振られなかったファイル。** `loader.auto` の `unsupported` に従う。`error` なら実行を止め、`skip` なら RunLog に `Failed`（`UNSUPPORTED`）を書く。`--skip-unsupported` は `skip` にする。`loader.auto` がなければ、書いた規則に合わないファイルは取り込まない。
+- **どのローダーにも振られなかったファイル。** `loader.auto` の `unsupported` に従う。`error` なら実行を止め、`skip` なら RunLog に `Failed`（`UNSUPPORTED`）を書く。`text` なら、UTF-8 で NUL を含まないものを `loader.text` と同じく読み、ほかは `skip` と同じにする（[コードを扱う](code.md) 3節）。`text` は前の仕組み（`nest build`）に入れた。`nest source` は、まだ `skip` と同じに扱う。`--skip-unsupported` は `skip` にする。`loader.auto` がなければ、書いた規則に合わないファイルは取り込まない。
 - **読めなかったファイル。** ローダーのステップが RunLog に `Failed`（`LOAD_FAILED`）を書き、実行は続ける。ローダーの `unsupported` は使わない。
+- **前の仕組み（`nest build`）も、本文の無いファイルを飛ばして続ける。** 1 MiB を超えるファイル、UTF-8 でないファイル、NUL を含むファイルは、ビルドの `skipped` に理由と一緒に入り、ほかのファイルは読む。前は、1つでもあるとビルドが止まった。ファイルが消えた、読めない、`loader.command` が失敗した、といった読み取りの失敗では、今までどおり止まる。
 - **古い名前。** `nest source` は `loader.pdf`、`loader.office`、`loader.ocr` と、`loader.auto` の `ocr: loader.ocr` を、新しい名前を添えて誤りにする。`nest validate` と `nest build` は、前の仕組みを消すまで古い名前を受け付ける。
 - **源の名前は `docs` である。** 源が複数のときの名前の付け方は、12節の未決事項とあわせて決める。
 - **ステージの名前と `nest status` の比べ方（10節）は、まだ実装していない。** 設定の `project` も、まだ読まない。今の `nest source` は名前を動かさず、実行の結果に Snapshot の番号を返すだけである。

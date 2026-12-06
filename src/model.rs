@@ -114,6 +114,8 @@ pub struct SourceDocument {
 pub enum DocumentFormat {
     Text,
     Markdown,
+    /// Source code that `loader.code` read (docs/extract.md 8).
+    Code,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

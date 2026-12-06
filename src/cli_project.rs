@@ -479,7 +479,9 @@ fn wiki_args(name: &str, value: &ConfigValue) -> Option<ConfigValue> {
         }
         let value = get(field)?;
         let valid = match (name, field) {
-            ("loader.auto", "unsupported") => matches!(value.as_str(), Some("error" | "skip")),
+            ("loader.auto", "unsupported") => {
+                matches!(value.as_str(), Some("error" | "skip" | "text"))
+            }
             ("loader.auto", "ocr") => matches!(value.as_str(), Some("none" | "loader.ocr")),
             ("loader.auto", "fetch") => matches!(value.as_str(), Some("browser" | "http")),
             ("loader.auto", "browser") => value

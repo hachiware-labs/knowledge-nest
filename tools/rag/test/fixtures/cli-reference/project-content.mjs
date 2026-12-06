@@ -65,7 +65,13 @@ export async function loadCorpus(sources, paths, skipped, warnings, db, force, r
     if (error.code === 'LOAD_FAILED') throw new Error(error.message, { cause: error });
     throw error;
   }
-  loaded.documents.forEach((document, index) => pending[index].documents.push(document));
+  // The files without text to index are skipped with their reason, like the files no loader reads.
+  const unreadable = new Map(loaded.unreadable ?? []);
+  let next = 0;
+  pending.forEach(({ id, objectId, documents }, index) => {
+    if (unreadable.has(index)) skipped.push({ source_id: id, path: objectId, reason: unreadable.get(index) });
+    else documents.push(loaded.documents[next++]);
+  });
   warnings.push(...loaded.warnings);
   return groups;
 }

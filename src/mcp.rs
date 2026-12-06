@@ -38,6 +38,23 @@ pub trait McpHost: Send + Sync {
     ) -> Option<Result<Option<ReadOutcome>, String>> {
         None
     }
+    /// Whether the index served has outlines, so that `knowledge.tree` and `knowledge.grep` are
+    /// offered (docs/code.md 5.5).
+    fn code_tools(&self) -> bool {
+        false
+    }
+    /// Runs `knowledge.tree` and returns its text, or the error message.
+    fn tree(&self, _arguments: &Value, _cancel: &Cancellation) -> Result<String, String> {
+        Err("Tool knowledge.tree not found".into())
+    }
+    /// Runs `knowledge.grep` and returns its text, or the error message.
+    fn grep(&self, _arguments: &Value, _cancel: &Cancellation) -> Result<String, String> {
+        Err("Tool knowledge.grep not found".into())
+    }
+    /// Runs `knowledge.search` of a project with outlines: the places found (docs/code.md 5.4).
+    fn code_search(&self, _arguments: &Value, _cancel: &Cancellation) -> Result<String, String> {
+        Err("Tool knowledge.search not found".into())
+    }
 }
 
 const SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -145,6 +162,7 @@ fn expected(schema: &Value) -> &'static str {
     match schema.get("type").and_then(Value::as_str) {
         Some("string") => "string",
         Some("integer") | Some("number") => "number",
+        Some("boolean") => "boolean",
         Some("array") => "array",
         Some("object") => "object",
         Some("null") => "null",
@@ -186,6 +204,7 @@ fn check(schema: &Value, value: Option<&Value>, path: &str, issues: &mut Vec<Str
         (kind, value),
         ("string", Some(Value::String(_)))
             | ("integer", Some(Value::Number(_)))
+            | ("boolean", Some(Value::Bool(_)))
             | ("array", Some(Value::Array(_)))
             | ("object", Some(Value::Object(_)))
     );
@@ -461,6 +480,62 @@ pub struct McpServer {
 
 /// The most characters a read by ref returns when `max_chars` is not given.
 const READ_CHARS: usize = 20_000;
+/// The most refs one read takes, and the least budget left worth reading another (docs/code.md
+/// 5.4).
+const MOST_REFS: usize = 10;
+const READ_LEAST: usize = 100;
+
+/// The refs of a read: `ref`, then `refs`, each once, the empty ones left out.
+fn read_refs(arguments: &Value) -> Result<Vec<String>, String> {
+    let mut refs: Vec<String> = Vec::new();
+    let given = arguments.get("ref").into_iter().chain(
+        arguments
+            .get("refs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten(),
+    );
+    for one in given.filter_map(Value::as_str).map(str::trim) {
+        if !one.is_empty() && !refs.iter().any(|known| known == one) {
+            refs.push(one.to_owned());
+        }
+    }
+    match refs.len() {
+        0 => Err("Give the ref of a passage, such as docs:guide.md#L20-45.".into()),
+        n if n > MOST_REFS => Err(format!(
+            "Give at most {MOST_REFS} refs at once; {n} were given."
+        )),
+        _ => Ok(refs),
+    }
+}
+
+impl McpServer {
+    /// The lines of one ref, numbered.
+    fn read_ref(
+        &self,
+        host: &dyn McpHost,
+        text: &str,
+        around: usize,
+        budget: usize,
+        cancel: &Cancellation,
+    ) -> Result<String, String> {
+        let (document, lines) = parse_ref(text)?;
+        let read = match host.document(&document, cancel) {
+            Some(read) => read?,
+            None => self
+                .database
+                .get_document(&document, cancel)
+                .map_err(|error| error.to_string())?,
+        };
+        let Some(read) = read else {
+            return Err(format!(
+                "There is no document {}:{} in the index served. Use the document of a ref from knowledge.search.",
+                document.source_id, document.object_id
+            ));
+        };
+        read_lines(&document, &read.content, lines, around, budget)
+    }
+}
 
 impl McpServer {
     pub fn new(
@@ -490,25 +565,59 @@ impl McpServer {
             .about
             .as_deref()
             .map_or(String::new(), |about| format!(" {about}"));
-        let search = if project {
-            format!(
-                "Search the documents of this project and get the passages that answer, each with the document and lines it is in.{about} Returns a numbered list of passages as refs (document#Lstart-end) with their headings, then the text of the best ones. Rephrase and search again when the passages miss; read more of a passage with knowledge.read and its ref."
+        let code = self.host.as_ref().is_some_and(|host| host.code_tools());
+        // What the project holds is said once, in the search (docs/code.md 5.5).
+        let (search, schema) = if code {
+            (
+                format!(
+                    "Find where things are in the code of this project by words or a question, such as the text of an issue.{about} Returns the places found best first, by file: each definition with its lines and the lines that match. Narrow with path. Start here or with knowledge.grep, then read the places you need in one knowledge.read with refs, then answer."
+                ),
+                crate::code_tools::search_schema(),
+            )
+        } else if project {
+            (
+                format!(
+                    "Search the documents of this project and get the passages that answer, each with the document and lines it is in.{about} Returns a numbered list of passages as refs (document#Lstart-end) with their headings, then the text of the best ones. Rephrase and search again when the passages miss; read more of a passage with knowledge.read and its ref."
+                ),
+                search_schema(project),
             )
         } else {
-            "Find indexed source ranges using keyword search.".to_owned()
+            (
+                "Find indexed source ranges using keyword search.".to_owned(),
+                search_schema(project),
+            )
         };
-        let mut tools = vec![(
-            tool("knowledge.search", search, &search_schema(project)),
-            search_schema(project),
-        )];
+        let mut tools = vec![(tool("knowledge.search", search, &schema), schema)];
         if self.search_only {
             return tools;
         }
-        let (read, schema) = if project {
-            (
-                format!(
-                    "Read lines of a document of this project, numbered: a ref from knowledge.search, with lines around it if asked, or any lines of a document by its ref.{about}"
+        if code {
+            tools.push((
+                tool(
+                    "knowledge.tree",
+                    "Show the folders and files of a folder, with the definitions in each code file and the headings of each Markdown file, when you need its layout. Open a folder with path.",
+                    &crate::code_tools::tree_schema(),
                 ),
+                crate::code_tools::tree_schema(),
+            ));
+            tools.push((
+                tool(
+                    "knowledge.grep",
+                    "Find the lines that match a regular expression, when you know a name or a string. Returns the lines by file, each with the definition it is in and its lines.",
+                    &crate::code_tools::grep_schema(),
+                ),
+                crate::code_tools::grep_schema(),
+            ));
+        }
+        let (read, schema) = if code {
+            (
+                "Read lines of files, numbered, by refs such as docs:src/main.rs#L10-40. Read all the places you need in one call with refs."
+                    .to_owned(),
+                crate::code_tools::read_schema(),
+            )
+        } else if project {
+            (
+                "Read lines of a document of this project, numbered: a ref from knowledge.search, with lines around it if asked, or any lines of a document by its ref.".to_owned(),
                 project_read_schema(),
             )
         } else {
@@ -577,6 +686,9 @@ impl McpServer {
             })
         };
         match (name, &self.host) {
+            ("knowledge.search", Some(host)) if host.code_tools() => {
+                host.code_search(arguments, cancel)
+            }
             ("knowledge.search", Some(host)) => {
                 let twice =
                     |a: &str, b: &str| arguments.get(a).is_some() && arguments.get(b).is_some();
@@ -613,27 +725,42 @@ impl McpServer {
                 }
                 passages(&found)
             }
-            ("knowledge.read", Some(host)) if arguments.get("ref").is_some() => {
-                if arguments.get("evidence").is_some() {
-                    return Err("Give a ref or evidence, not both.".into());
-                }
-                let (document, lines) = parse_ref(string("ref"))?;
-                let read = match host.document(&document, cancel) {
-                    Some(read) => read?,
-                    None => self
-                        .database
-                        .get_document(&document, cancel)
-                        .map_err(native)?,
-                };
-                let Some(read) = read else {
-                    return Err(format!(
-                        "There is no document {}:{} in the index served. Use the document of a ref from knowledge.search.",
-                        document.source_id, document.object_id
-                    ));
-                };
+            ("knowledge.tree", Some(host)) => host.tree(arguments, cancel),
+            ("knowledge.grep", Some(host)) => host.grep(arguments, cancel),
+            // A ref wins over evidence: a model may fill the evidence it was not asked for with
+            // empty values (docs/code.md 5.1).
+            ("knowledge.read", Some(host))
+                if arguments.get("ref").is_some() || arguments.get("refs").is_some() =>
+            {
                 let around = number("around").unwrap_or(0) as usize;
                 let budget = number("max_chars").map_or(READ_CHARS, |chars| chars as usize);
-                read_lines(&document, &read.content, lines, around, budget)
+                let refs = read_refs(arguments)?;
+                if let [one] = refs.as_slice() {
+                    return self.read_ref(host.as_ref(), one, around, budget, cancel);
+                }
+                // Several refs read at once (docs/code.md 5.4): in order, within one budget.
+                let mut parts = Vec::with_capacity(refs.len());
+                let (mut left, mut failed) = (budget, 0);
+                for one in &refs {
+                    if left < READ_LEAST {
+                        parts.push(format!("{one}: not read, max_chars was used up.\n"));
+                        continue;
+                    }
+                    match self.read_ref(host.as_ref(), one, around, left, cancel) {
+                        Ok(text) => {
+                            left = left.saturating_sub(text.chars().count());
+                            parts.push(text);
+                        }
+                        Err(message) => {
+                            failed += 1;
+                            parts.push(format!("{one}: {message}\n"));
+                        }
+                    }
+                }
+                if failed == refs.len() {
+                    return Err(parts.concat());
+                }
+                Ok(parts.join("\n"))
             }
             ("knowledge.read", Some(host)) => {
                 if arguments.get("evidence").is_none() {

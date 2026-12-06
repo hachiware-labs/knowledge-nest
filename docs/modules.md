@@ -23,7 +23,7 @@
 
 | 引数 | 型 | 既定値 | 範囲・候補 |
 | --- | --- | --- | --- |
-| `unsupported` | 列挙 | `"error"` | `error`、`skip` |
+| `unsupported` | 列挙 | `"error"` | `error`、`skip`、`text` |
 | `ocr` | 列挙 | `"none"` | `none`、`loader.ocr` |
 
 ### loader.text
@@ -51,6 +51,14 @@ PDF の文字層とページ位置を抽出します。
 | 引数 | 型 | 既定値 | 範囲・候補 |
 | --- | --- | --- | --- |
 | `unsupported` | 列挙 | `"error"` | `error`、`skip` |
+| `match` | 配列 | 省略可 | — |
+
+### loader.code
+
+`chunk.code.tree_sitter` が読める言語のソースコード（Rust、Python、JavaScript、TypeScript、Go、Java、C、C++、PHP、Ruby）を、UTF-8 のテキストとして読み、形式を `code` にします。`loader.auto` には入らないので、ソースコードを取り込むときに並べます。`match` を書くと、既定の拡張子の代わりに、一致したファイルを読みます。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
 | `match` | 配列 | 省略可 | — |
 
 ### loader.html.scraper
@@ -136,6 +144,14 @@ Office、古い Office、ODF、EPUB、RTF の文書を docling で読み取り�
 | --- | --- | --- | --- |
 | `unicode` | 列挙 | `"nfkc"` | `nfkc`、`none` |
 
+### chunk.code.tree_sitter
+
+`loader.code` が読んだソースコードを、Tree-sitter で関数、メソッド、クラスなどの構文の単位に分けます。直前のコメントはその単位に含め、`max_chars` 以下の隣り合う単位はまとめます。各チャンクには、パスと囲む定義の最初の行（`src/chunk.rs > impl Chunker > fn size(&self) -> usize` の1行）を、検索する本文の先頭に付けます。チャンクモジュールの前に置き、ほかの文書はそのチャンクモジュールが分けます。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `max_chars` | 整数 | `1600` | 1〜1048576 |
+
 ### chunk.length
 
 重なりのある文字数の窓で分割します。
@@ -190,6 +206,13 @@ BM25 のキーワード索引を作ります。
 | `tokenizer` | 列挙 | `"lindera"` | `lindera`、`trigram`、`word` |
 | `user_dictionary` | 文字列または null | 省略可 | — |
 | `short_query` | 列挙 | 省略可 | `bigram`、`none` |
+
+### index.outline
+
+List the definitions of each code file and the headings of each Markdown file, which knowledge.tree and knowledge.grep show.
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
 
 ### index.vector
 

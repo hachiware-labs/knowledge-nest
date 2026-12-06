@@ -897,6 +897,7 @@ pub(crate) fn ingress(
             category: "auto".into(),
             patterns: None,
             ocr: string_field(&loader, "ocr") == Some("loader.ocr"),
+            text: false,
         }],
         files: grouped
             .iter()

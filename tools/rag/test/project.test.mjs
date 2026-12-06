@@ -454,8 +454,10 @@ test('initializes, builds, searches and serves the same Japanese evidence over M
   assert.equal(current.structuredContent.build_id, updated.build_id);
   assert.match(current.structuredContent.context.text, /保全手順/u);
 
+  // A build that fails, here with no document to search once guide.md is not UTF-8, keeps the
+  // build served.
   await writeFile(join(docs, 'guide.md'), Buffer.from([0xff]));
-  await assert.rejects(run(project, 'build', '--skip-unsupported'), { code: 1 });
+  await assert.rejects(run(project, 'build', '--skip-unsupported'), { code: 3 });
   assert.equal((await json(project, 'search', '手順')).data.build_id, updated.build_id);
 
   await writeFile(join(docs, 'guide.md'), '交換手順を変更しました。\n');
@@ -467,4 +469,62 @@ test('initializes, builds, searches and serves the same Japanese evidence over M
   const pinned = await client.callTool({ name: 'knowledge.search', arguments: { query: '手順', format: 'json' } });
   assert.equal(pinned.structuredContent.build_id, updated.build_id);
   assert.match(pinned.structuredContent.context.text, /保全手順/u);
+});
+
+test('serves the tree, grep and read of a code project over MCP, with the arguments a model fills', { timeout: 60_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'knowledge-nest-code-'));
+  const client = new Client({ name: 'project-code-test', version: '1.0.0' });
+  t.after(async () => {
+    await client.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const repo = join(root, 'repo');
+  await mkdir(join(repo, 'src'), { recursive: true });
+  await writeFile(join(repo, 'src', 'pump.rs'), 'pub struct Pump;\n\nimpl Pump {\n    /// Checks it.\n    pub fn check(&self) -> bool {\n        true\n    }\n}\n');
+  await writeFile(join(repo, 'README.md'), '# api\n\n## Setup\n\nRun check.\n');
+  const run = (cwd, ...args) => runNode(process.execPath, [cli, ...args], { cwd, env: { ...process.env, KNOWLEDGE_NEST_GLOBAL_CONFIG: join(root, 'global.yaml') }, timeout: 30_000, encoding: 'utf8' });
+  await run(root, 'init', 'mcp', './knowledge', '--source', './repo', '--code', '--no-embedding', '--no-ocr');
+  const project = join(root, 'knowledge');
+  assert.equal(JSON.parse((await run(project, 'build', '--json')).stdout).status, 'succeeded');
+
+  const launch = JSON.parse((await run(root, '--project', project, 'serve', '--print-config')).stdout).mcpServers['knowledge-nest-knowledge'];
+  await client.connect(new StdioClientTransport({ ...launch, cwd: root, stderr: 'ignore' }));
+  const names = (await client.listTools()).tools.map(({ name }) => name);
+  assert.deepEqual(names.filter((name) => ['knowledge.tree', 'knowledge.grep'].includes(name)), ['knowledge.tree', 'knowledge.grep']);
+
+  // Every argument given, as a model does, booleans included.
+  const tree = await client.callTool({ name: 'knowledge.tree', arguments: { path: '', depth: 2, definitions: true, max_chars: 6000 } });
+  assert.ok(!tree.isError, tree.content[0].text);
+  assert.match(tree.content[0].text, /fn check\(&self\) -> bool {2}L4-7/u);
+  const grep = await client.callTool({ name: 'knowledge.grep', arguments: { pattern: 'fn check', literal: true, ignore_case: false, path: '', around: 0, limit: 50, max_chars: 8000 } });
+  assert.ok(!grep.isError, grep.content[0].text);
+  assert.match(grep.content[0].text, /L5 {2}\[impl Pump > pub fn check\(&self\) -> bool {2}#L4-7\] {2}pub fn check/u);
+  const wrong = await client.callTool({ name: 'knowledge.grep', arguments: { pattern: 'x', literal: 'yes' } });
+  assert.equal(wrong.isError, true);
+  assert.match(wrong.content[0].text, /literal: Invalid input: expected boolean, received string/u);
+
+  // A ref wins over the empty evidence a model fills in.
+  const empty = { source: { sourceId: 'docs', objectId: '', url: '', version: '', modifiedAtMs: null }, range: { startLine: 1, endLine: 1 }, acquiredAtMs: 0 };
+  const read = await client.callTool({ name: 'knowledge.read', arguments: { ref: 'docs:src/pump.rs#L4-7', evidence: empty, around: 0, max_chars: 2000 } });
+  assert.ok(!read.isError, read.content[0].text);
+  assert.match(read.content[0].text, /^docs:src\/pump\.rs#L4-7 [\s\S]*\n5\| {5}pub fn check/u);
+
+  // Several refs in one read, in order; one that cannot be read does not stop the others.
+  const many = await client.callTool({ name: 'knowledge.read', arguments: { ref: '', refs: ['docs:src/pump.rs#L4-7', 'docs:README.md#L3-5', 'docs:src/none.rs#L1-2'], around: 0, max_chars: 2000 } });
+  assert.ok(!many.isError, many.content[0].text);
+  assert.match(many.content[0].text, /^docs:src\/pump\.rs#L4-7 [\s\S]*\n\ndocs:README\.md#L3-5 [\s\S]*\n5\| Run check\.\n\ndocs:src\/none\.rs#L1-2: /u);
+  const none = await client.callTool({ name: 'knowledge.read', arguments: { refs: ['docs:src/none.rs'] } });
+  assert.equal(none.isError, true);
+
+  // A search returns places by file, and a path narrows it before retrieval.
+  const search = await client.callTool({ name: 'knowledge.search', arguments: { query: 'check', path: '', limit: 10 } });
+  assert.ok(!search.isError, search.content[0].text);
+  assert.match(search.content[0].text, /\ndocs:src\/pump\.rs \(8 lines\)\n {2}\[\d+\] impl Pump > pub fn check\(&self\) -> bool {2}#L4-7\n/u);
+  const narrowed = await client.callTool({ name: 'knowledge.search', arguments: { query: 'check', path: 'src' } });
+  assert.ok(!narrowed.isError, narrowed.content[0].text);
+  assert.doesNotMatch(narrowed.content[0].text, /README\.md/u);
+  assert.match(narrowed.content[0].text, /docs:src\/pump\.rs/u);
+  const top = await client.callTool({ name: 'knowledge.tree', arguments: { path: '.' } });
+  assert.ok(!top.isError, top.content[0].text);
+  assert.match(top.content[0].text, /pump\.rs/u);
 });

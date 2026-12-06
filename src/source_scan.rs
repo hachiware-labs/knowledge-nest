@@ -126,6 +126,9 @@ pub struct Route {
     /// The module reads images and scanned PDFs with OCR.
     #[serde(default)]
     pub ocr: bool,
+    /// `loader.auto` with `unsupported: text`: the files no route claims are read as text.
+    #[serde(default)]
+    pub text: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -187,6 +190,7 @@ fn claims(category: &str, extension: &str) -> bool {
     let pdf = extension == ".pdf";
     match category {
         "text" => text,
+        "code" => crate::chunk_code::EXTENSIONS.contains(&extension),
         "office" => OFFICE.contains(&extension),
         "pdf" => pdf,
         "ocr" => pdf || IMAGES.contains(&extension),
@@ -207,9 +211,20 @@ pub fn route(request: &RouteRequest) -> Vec<Routed> {
                     patterns
                         .iter()
                         .any(|pattern| glob::matches(&file.object_id, pattern))
-                }) && (claims(&route.category, &extension)
+                }) && ((route.category == "code" && route.patterns.is_some())
+                    || claims(&route.category, &extension)
                     || (route.category == "auto" && route.ocr && claims("ocr", &extension)))
             });
+            // What no route claims, loader.auto reads as text when asked to; the loader skips
+            // the files that turn out not to be UTF-8 text.
+            if route.is_none()
+                && let Some(fallback) = request.routes.iter().find(|route| route.text)
+            {
+                return Routed {
+                    route: Some(fallback.name.clone()),
+                    kind: Some("text"),
+                };
+            }
             match route {
                 None => Routed {
                     route: None,
@@ -218,6 +233,8 @@ pub fn route(request: &RouteRequest) -> Vec<Routed> {
                 Some(route) => {
                     let kind = if route.category == "command" {
                         "command"
+                    } else if route.category == "code" {
+                        "code"
                     } else if route.ocr && claims("ocr", &extension) {
                         "ocr"
                     } else if extension == ".pdf" {
@@ -280,12 +297,14 @@ mod tests {
                     category: "ocr".into(),
                     patterns: Some(vec!["sub/*.png".into()]),
                     ocr: true,
+                    text: false,
                 },
                 Route {
                     name: "loader.auto".into(),
                     category: "auto".into(),
                     patterns: None,
                     ocr: false,
+                    text: false,
                 },
             ],
             files: scanned
@@ -305,5 +324,52 @@ mod tests {
         assert_eq!(routed[1], (Some("loader.auto".into()), Some("pdf")));
         assert_eq!(routed[2], (Some("loader.ocr".into()), Some("ocr")));
         assert_eq!(routed[3], (None, None));
+    }
+
+    // docs/extract.md 8: loader.code reads the languages of chunk.code.tree_sitter as code before
+    // loader.auto, and with match, the files it matches instead.
+    #[test]
+    fn routes_code_before_auto() {
+        let route = |name: &str, category: &str, patterns: Option<Vec<String>>| Route {
+            name: name.into(),
+            category: category.into(),
+            patterns,
+            ocr: false,
+            text: false,
+        };
+        let request = |routes: Vec<Route>| RouteRequest {
+            routes,
+            files: ["src/t_stream.c", "lib/pump.rb", "README.md", "build.kts"]
+                .iter()
+                .map(|id| RouteFile {
+                    file: format!("/repo/{id}"),
+                    object_id: (*id).into(),
+                })
+                .collect(),
+        };
+        let kinds = |routes| route_request_kinds(&request(routes));
+        let auto = route("loader.auto", "auto", None);
+        assert_eq!(
+            kinds(vec![route("loader.code", "code", None), auto.clone()]),
+            [Some("code"), Some("code"), Some("text"), None]
+        );
+        assert_eq!(
+            kinds(vec![
+                route("loader.code", "code", Some(vec!["**/*.kts".into()])),
+                auto
+            ]),
+            [None, None, Some("text"), Some("code")]
+        );
+        // With unsupported: text, loader.auto reads as text what no loader reads.
+        let mut text = route("loader.auto", "auto", None);
+        text.text = true;
+        assert_eq!(
+            kinds(vec![route("loader.code", "code", None), text]),
+            [Some("code"), Some("code"), Some("text"), Some("text")]
+        );
+    }
+
+    fn route_request_kinds(request: &RouteRequest) -> Vec<Option<&'static str>> {
+        route(request).into_iter().map(|item| item.kind).collect()
     }
 }

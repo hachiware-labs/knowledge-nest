@@ -312,7 +312,9 @@ impl StepModule for SelectStep {
                     ),
                 ));
             }
-            Some("skip") => {
+            // `text` reads these files as text in `nest build` only, so far (docs/extract.md 11):
+            // here they are recorded as skipped, not dropped unseen.
+            Some("skip" | "text") => {
                 for name in &unrouted {
                     cx.failed(name, "UNSUPPORTED", "No loader reads this file")?;
                 }

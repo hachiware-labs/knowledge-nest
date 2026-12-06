@@ -71,6 +71,8 @@ fn aborted(_: crate::Error) -> StageError {
 
 /// One document of the source stage, as the transform stage reads it.
 struct Document {
+    /// The path in the source, which tells the language of code.
+    path: String,
     content: String,
     /// `format`, or null.
     format: ConfigValue,
@@ -102,6 +104,8 @@ pub fn run(
     };
     let mut unicode = ConfigValue::Null;
     let mut chunker = None;
+    // The `max_chars` of `chunk.code.tree_sitter`, which comes before the chunk module.
+    let mut code: Option<ConfigValue> = None;
     // The arguments of `chunk.context`, which comes after the chunk module.
     let mut context: Option<ConfigValue> = None;
     for module in modules {
@@ -116,6 +120,7 @@ pub fn run(
         match name {
             Some("chunk.context") if chunker.is_some() => context = Some(args.clone()),
             Some("text.normalize") => unicode = arg("unicode"),
+            Some("chunk.code.tree_sitter") => code = Some(arg("max_chars")),
             Some("chunk.length") => {
                 chunker = Some(Chunker::Length {
                     size: arg("size"),
@@ -146,9 +151,11 @@ pub fn run(
         }
     }
     let Some(chunker) = chunker else {
-        return Err(StageError::plain(
-            "The transform stage has no chunk module.",
-        ));
+        return Err(StageError::plain(if code.is_some() {
+            "chunk.code.tree_sitter needs chunk.length, chunk.structure or chunk.semantic after it, for the documents that are not code."
+        } else {
+            "The transform stage has no chunk module."
+        }));
     };
     let semantic = matches!(chunker, Chunker::Semantic { .. });
     let context_model = match (&context, &request.context_model) {
@@ -276,6 +283,15 @@ pub fn run(
             unicode.clone(),
         ],
     };
+    // None without it, so that settings without `chunk.code.tree_sitter` keep their IDs.
+    let code_key = code.as_ref().map(|max_chars| {
+        ConfigValue::Array(vec![
+            text("chunk.code.tree_sitter-v1"),
+            text(crate::chunk_code::GRAMMARS),
+            max_chars.clone(),
+        ])
+    });
+    chunk_settings.extend(code_key.clone());
     chunk_settings.extend(context_key.clone());
     let settings = crate::stage_store::chunk_set_id(&chunk_settings);
     let mut ids: Vec<Vec<Option<String>>> = entries
@@ -305,6 +321,11 @@ pub fn run(
                 cancel.check().map_err(aborted)?;
                 let document = reader.entry(source_id, document)?;
                 group.push(Document {
+                    path: document
+                        .get("objectId")
+                        .and_then(ConfigValue::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
                     content: document
                         .get("content")
                         .and_then(ConfigValue::as_str)
@@ -324,7 +345,19 @@ pub fn run(
         force: request.force,
         replace: request.force && semantic,
     };
-    let mut chunks = match &chunker {
+    // Code in a language that chunk.code.tree_sitter reads is split at its syntax units; the
+    // chunk module splits the other documents.
+    let is_code = |document: &Document| {
+        code.is_some()
+            && document.format.as_str() == Some("code")
+            && crate::chunk_code::Grammar::of(&document.path).is_some()
+    };
+    let placement: Vec<Vec<bool>> = groups
+        .iter()
+        .map(|documents| documents.iter().map(is_code).collect())
+        .collect();
+    let (code_groups, groups) = partition(groups, &placement);
+    let chunked = match &chunker {
         Chunker::Length {
             size,
             overlap,
@@ -351,6 +384,12 @@ pub fn run(
             )?
         }
     };
+    let code_chunked = match &code {
+        Some(max_chars) => code_chunks(&code_groups, &unicode, nfkc, max_chars, &cache, cancel)?,
+        None => code_groups.iter().map(|_| Vec::new()).collect(),
+    };
+    let groups = reassemble(code_groups, groups, &placement);
+    let mut chunks = reassemble(code_chunked, chunked, &placement);
     if let (Some(settings), Some(key)) = (&context_settings, &context_key) {
         for (group, documents) in groups.iter().enumerate() {
             for (index, document) in documents.iter().enumerate() {
@@ -664,6 +703,121 @@ fn length_chunks(
     Ok(output)
 }
 
+/// The items each group places at `true`, then the rest, keeping their order in each group.
+fn partition<T>(groups: Vec<Vec<T>>, placement: &[Vec<bool>]) -> (Vec<Vec<T>>, Vec<Vec<T>>) {
+    groups
+        .into_iter()
+        .zip(placement)
+        .map(|(items, places)| {
+            let (mut picked, mut rest) = (Vec::new(), Vec::new());
+            for (item, &place) in items.into_iter().zip(places) {
+                if place {
+                    picked.push(item);
+                } else {
+                    rest.push(item);
+                }
+            }
+            (picked, rest)
+        })
+        .unzip()
+}
+
+/// The groups `partition` split, together again in their first order.
+fn reassemble<T>(picked: Vec<Vec<T>>, rest: Vec<Vec<T>>, placement: &[Vec<bool>]) -> Vec<Vec<T>> {
+    picked
+        .into_iter()
+        .zip(rest)
+        .zip(placement)
+        .map(|((picked, rest), places)| {
+            let (mut picked, mut rest) = (picked.into_iter(), rest.into_iter());
+            places
+                .iter()
+                .filter_map(|&place| if place { picked.next() } else { rest.next() })
+                .collect()
+        })
+        .collect()
+}
+
+/// `chunk.code.tree_sitter`: code split at its syntax units, each chunk with the path of the
+/// definitions around it as its context.
+fn code_chunks(
+    groups: &[Vec<Document>],
+    unicode: &ConfigValue,
+    nfkc: bool,
+    max_chars: &ConfigValue,
+    cache: &Cache,
+    cancel: &Cancellation,
+) -> Result<Vec<Vec<Vec<ConfigValue>>>, StageError> {
+    let mut output: Vec<Vec<Vec<ConfigValue>>> = Vec::with_capacity(groups.len());
+    let mut pending: Vec<(usize, usize, String)> = Vec::new();
+    let write = |output: &[Vec<Vec<ConfigValue>>], pending: &mut Vec<(usize, usize, String)>| {
+        let entries: Vec<(String, &[ConfigValue], &str)> = pending
+            .iter()
+            .map(|(group, index, key)| {
+                (
+                    key.clone(),
+                    output[*group][*index].as_slice(),
+                    groups[*group][*index].content.as_str(),
+                )
+            })
+            .collect();
+        cache.write(&entries)?;
+        pending.clear();
+        Ok::<(), StageError>(())
+    };
+    for (group, documents) in groups.iter().enumerate() {
+        output.push(Vec::with_capacity(documents.len()));
+        for (index, document) in documents.iter().enumerate() {
+            cancel.check().map_err(aborted)?;
+            let grammar = crate::chunk_code::Grammar::of(&document.path)
+                .expect("only code in a language that is read");
+            let key = ConfigValue::Array(vec![
+                text("chunk.code.tree_sitter-v1"),
+                text(crate::chunk_code::GRAMMARS),
+                unicode.clone(),
+                max_chars.clone(),
+                text(&format!("{grammar:?}")),
+                text(&sha256_hex(document.content.as_bytes())),
+            ])
+            .to_js_json();
+            if let Some(saved) = cache.read(&key, &document.content)? {
+                output[group].push(saved);
+                continue;
+            }
+            let chunks =
+                crate::chunk_code::chunk(&document.content, grammar, size_of(max_chars), nfkc)
+                    .ok_or_else(|| {
+                        StageError::plain(format!("tree-sitter could not read {}.", document.path))
+                    })?;
+            output[group].push(chunks.iter().map(code_value).collect());
+            pending.push((group, index, key));
+            if pending.len() >= 256 {
+                write(&output, &mut pending)?;
+            }
+        }
+    }
+    write(&output, &mut pending)?;
+    Ok(output)
+}
+
+/// A chunk of code as JSON: a chunk whose context is the document and its definitions.
+fn code_value(chunk: &crate::chunk_code::CodeChunk) -> ConfigValue {
+    let mut value = chunk_value(&chunk.chunk);
+    if let ConfigValue::Object(entries) = &mut value {
+        entries.push((
+            "context".into(),
+            ConfigValue::Object(vec![
+                ("document".into(), ConfigValue::Bool(true)),
+                (
+                    "headings".into(),
+                    ConfigValue::Array(chunk.definitions.iter().map(|name| text(name)).collect()),
+                ),
+            ]),
+        ));
+    }
+    value
+}
+
 /// `String.prototype.trim()` leaves nothing: JavaScript white space and line terminators only.
 pub(crate) fn js_blank(value: &str) -> bool {
     value.chars().all(|c| {
@@ -908,6 +1062,11 @@ mod tests {
 
     /// A project with a recorded source stage of one Markdown document.
     fn state(content: &str) -> Project {
+        state_of(&[("a.md", content, "markdown")])
+    }
+
+    /// A project with a recorded source stage of documents: path, content and format.
+    fn state_of(documents: &[(&str, &str, &str)]) -> Project {
         let root = tempfile::tempdir().unwrap();
         let state = root.path().join("state.sqlite");
         let corpus = root.path().join("corpus");
@@ -920,23 +1079,30 @@ mod tests {
             corpus.to_string_lossy().into_owned(),
         );
         let stores = crate::stage_store::open(&state, &corpus, &Cancellation::default()).unwrap();
-        let document = ConfigValue::Object(vec![
-            ("objectId".into(), text("a.md")),
-            ("url".into(), text("file:///a.md")),
-            ("content".into(), text(content)),
-            ("format".into(), text("markdown")),
-            ("corpus".into(), ConfigValue::Object(Vec::new())),
-        ]);
-        let (version, record) = crate::stage_store::revision("docs", &document).unwrap();
-        stores
-            .corpus
-            .execute(
-                crate::stage_store::INSERT_REVISION,
-                params!["docs", "a.md", version, record],
-            )
-            .unwrap();
+        let mut entries = Vec::new();
+        for (path, content, format) in documents {
+            let document = ConfigValue::Object(vec![
+                ("objectId".into(), text(path)),
+                ("url".into(), text(&format!("file:///{path}"))),
+                ("content".into(), text(content)),
+                ("format".into(), text(format)),
+                ("corpus".into(), ConfigValue::Object(Vec::new())),
+            ]);
+            let (version, record) = crate::stage_store::revision("docs", &document).unwrap();
+            stores
+                .corpus
+                .execute(
+                    crate::stage_store::INSERT_REVISION,
+                    params!["docs", path, version, record],
+                )
+                .unwrap();
+            entries.push(format!(
+                "{{\"objectId\":\"{path}\",\"version\":\"{version}\"}}"
+            ));
+        }
         let manifest = format!(
-            "{{\"id\":\"src-1\",\"groups\":[[\"docs\",[{{\"objectId\":\"a.md\",\"version\":\"{version}\"}}]]]}}"
+            "{{\"id\":\"src-1\",\"groups\":[[\"docs\",[{}]]]}}",
+            entries.join(",")
         );
         stores
             .state
@@ -954,6 +1120,11 @@ mod tests {
 
     /// The chunks of the first document of a transform output.
     fn first_chunks(project: &Project, output: &ConfigValue) -> Vec<ConfigValue> {
+        chunks_of(project, output, 0)
+    }
+
+    /// The chunks of a document of a transform output.
+    fn chunks_of(project: &Project, output: &ConfigValue, index: usize) -> Vec<ConfigValue> {
         let state = Connection::open(&project.state).unwrap();
         let corpus = Connection::open(Path::new(&project.corpus).join("corpus.sqlite")).unwrap();
         let id = output.get("id").and_then(ConfigValue::as_str).unwrap();
@@ -964,10 +1135,83 @@ mod tests {
         let ConfigValue::Array(documents) = &groups[0] else {
             panic!("expected documents")
         };
-        let ConfigValue::Array(chunks) = &documents[0] else {
+        let ConfigValue::Array(chunks) = &documents[index] else {
             panic!("expected chunks")
         };
         chunks.clone()
+    }
+
+    // docs/transform.md 7.7: chunk.code.tree_sitter splits the code it reads; the chunk module
+    // after it splits the rest; chunk.context keeps the definitions of code chunks.
+    #[test]
+    fn splits_code_at_its_syntax_and_the_rest_by_length() {
+        let code = "struct Pump {\n    rate: u32,\n}\n\nimpl Pump {\n    fn check(&self) -> bool {\n        self.rate > 0\n    }\n\n    fn stop(&mut self) {\n        self.rate = 0;\n    }\n}\n";
+        let notes = "# Pump\nCheck the pump every month.\nStop it before you clean it.\n";
+        let project = state_of(&[
+            ("src/pump.rs", code, "code"),
+            ("notes.md", notes, "markdown"),
+        ]);
+        let request = |transform: &str| TransformRequest {
+            state: project.state.clone(),
+            corpus: project.corpus.clone(),
+            source_id: "src-1".into(),
+            force: false,
+            modules: modules(transform),
+            embedder: None,
+            context_model: None,
+        };
+        let cancel = Cancellation::default();
+        let tree = r#"{"use":"chunk.code.tree_sitter","version":1,"name":"chunk.code.tree_sitter","with":{"max_chars":60}}"#;
+        let length = r#"{"use":"chunk.length","version":1,"name":"chunk.length","with":{"unit":"characters","size":30,"overlap":0}}"#;
+        let context = r#"{"use":"chunk.context","version":1,"name":"chunk.context","with":{"headings":true,"document":true}}"#;
+        let output = run(
+            &request(&format!("[{tree},{length},{context}]")),
+            &Free,
+            &cancel,
+        )
+        .unwrap()
+        .output;
+
+        let code_chunks = chunks_of(&project, &output, 0);
+        let check = code_chunks
+            .iter()
+            .find(|chunk| {
+                crate::index_stage::string_field(chunk, "heading")
+                    .is_some_and(|heading| heading.starts_with("fn check"))
+            })
+            .expect("a chunk for fn check");
+        assert_eq!(
+            check
+                .get("context")
+                .and_then(|context| context.get("headings")),
+            Some(&ConfigValue::Array(vec![
+                text("impl Pump"),
+                text("fn check(&self) -> bool")
+            ]))
+        );
+        assert_eq!(
+            crate::chunk_context::preamble(check, "src/pump.rs"),
+            "src/pump.rs > impl Pump > fn check(&self) -> bool\n"
+        );
+        // The Markdown document is split by length, with its heading from chunk.context.
+        let note_chunks = chunks_of(&project, &output, 1);
+        assert!(note_chunks.len() > 1);
+        assert_eq!(
+            note_chunks[1]
+                .get("context")
+                .and_then(|context| context.get("headings")),
+            Some(&ConfigValue::Array(vec![text("Pump")]))
+        );
+
+        // Without a chunk module after it, the other documents could not be split.
+        let failure = run(&request(&format!("[{tree}]")), &Free, &cancel)
+            .err()
+            .unwrap();
+        assert!(
+            failure.message.contains("chunk.code.tree_sitter needs"),
+            "{}",
+            failure.message
+        );
     }
 
     fn modules(json: &str) -> ConfigValue {

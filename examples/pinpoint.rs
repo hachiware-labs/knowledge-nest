@@ -3,8 +3,8 @@
 //! file search an agent uses by default.
 //!
 //! The tool is the one `nest serve` gives an agent: for each task, a new project is made over the
-//! checked-out repository, built with `nest build`, and served over MCP on standard input and
-//! output. The tools are the ones serve lists, with their descriptions, as an agent sees them.
+//! checked-out repository with `nest init mcp --code` (docs/code.md 7), built with `nest build`,
+//! and served over MCP on standard input and output. The tools are the ones serve lists, with their descriptions, as an agent sees them.
 //! Only their names change: `knowledge.search` becomes `knowledge_search`, since the APIs of
 //! models take no `.` in the name of a tool.
 //!
@@ -19,6 +19,10 @@
 
 #[path = "pinpoint/chat_agent.rs"]
 mod chat_agent;
+#[path = "pinpoint/rejudge.rs"]
+mod rejudge;
+#[path = "pinpoint/replay.rs"]
+mod replay;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -28,13 +32,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use chat_agent::{ChatAgent, OPTIONS, take_option};
 use pinpoint_bench::catalog::{self, CORE};
 use pinpoint_bench::{
-    Datasets, Error, ErrorKind, FILE_SEARCH_VERSION, FileSearch, McpTool, Result, Runner,
-    ToolDefinition, ToolOutput, cache_dir,
+    Datasets, Error, ErrorKind, FILE_SEARCH_VERSION, FileSearch, McpTool, Repos, Result, Runner,
+    TaskSource, ToolDefinition, ToolOutput, cache_dir,
 };
+use rejudge::{Judges, rejudge_folder};
 use serde_json::{Value, json};
 
 /// The version of this tool, for `run.json`. It changes with what the tool does around serve.
-const VERSION: &str = "3";
+const VERSION: &str = "6";
 
 /// The prefix of the folders of the projects, checked before one is removed.
 const PROJECT_PREFIX: &str = "task-";
@@ -49,7 +54,20 @@ usage: pinpoint [SET] [OUTPUT] [options]
                                `nest init mcp` writes; ${REPO} in it is the repository
   --nest FILE                  the nest CLI: a .mjs file run with node, or an executable
                                (default: tools/rag/cli.mjs of this checkout)
-  --add-core                   install the task sets of core that are missing first";
+  --add-core                   install the task sets of core that are missing first
+  --rejudge                    score the results in OUTPUT again, without solving (docs/eval.md
+                               7.3); no model is called
+  --replay FROM                send the calls of the Knowledge-Nest tools in the results in
+                               FROM again to the tool as it is now, and score the runs with
+                               the new results into OUTPUT (docs/code.md 8.1); no model is
+                               called";
+
+/// The tools and sets, the baseline first.
+const TOOLS: [&str; 3] = [
+    "file-search",
+    "knowledge-nest",
+    "file-search+knowledge-nest",
+];
 
 fn main() -> std::process::ExitCode {
     chat_agent::exit(run())
@@ -79,7 +97,32 @@ fn run() -> Result<()> {
         println!("{HELP}\n{OPTIONS}");
         return Ok(());
     }
-    let agent = ChatAgent::from_args(&mut args)?;
+    let again = match args.iter().position(|arg| arg == "--rejudge") {
+        Some(index) => {
+            args.remove(index);
+            true
+        }
+        None => false,
+    };
+    if again {
+        let set = args.first().cloned().unwrap_or_else(|| "core:smoke".into());
+        let output = PathBuf::from(
+            args.get(1)
+                .cloned()
+                .unwrap_or_else(|| "target/bench/pinpoint".into()),
+        );
+        let datasets = Datasets::new(&cache_dir(None)?);
+        let tasks = datasets.resolve(&set)?.tasks()?;
+        let mut judges = Judges::new(tasks, Repos::new(&cache_dir(None)?));
+        println!("{}", rejudge_folder(&output, &TOOLS, &mut judges)?);
+        println!("Scored the results in {} again.", output.display());
+        return Ok(());
+    }
+    let replay_from = take_option(&mut args, "--replay")?.map(PathBuf::from);
+    let agent = match replay_from {
+        Some(_) => None,
+        None => Some(ChatAgent::from_args(&mut args)?),
+    };
     let runs = match take_option(&mut args, "--runs")? {
         Some(runs) => runs
             .parse()
@@ -123,6 +166,18 @@ fn run() -> Result<()> {
     eprintln!("projects in {}", root.display());
     let _ = SETUP.set(Setup { nest, config, root });
 
+    if let Some(from) = replay_from {
+        let datasets = Datasets::new(&cache_dir(None)?);
+        let tasks = datasets.resolve(&set)?.tasks()?;
+        let mut judges = Judges::new(tasks, Repos::new(&cache_dir(None)?));
+        let markdown = replay::replay(&from, &TOOLS[1..], &output, &mut judges, NestTool::open)?;
+        std::fs::create_dir_all(&output)?;
+        std::fs::write(output.join("replay.md"), &markdown)?;
+        println!("{markdown}");
+        println!("Wrote the replay to {}.", output.display());
+        return Ok(());
+    }
+
     let datasets = Datasets::new(&cache_dir(None)?);
     if add {
         let installed = datasets.installed()?;
@@ -135,19 +190,23 @@ fn run() -> Result<()> {
         }
     }
 
-    let report = Runner::new()
+    let tasks = datasets.resolve(&set)?.tasks()?;
+    let mut report = Runner::new()
         .source(datasets.resolve(&set)?)
         // The first tool is what the others are compared with.
         .tool_versioned("file-search", FILE_SEARCH_VERSION, FileSearch::open)
         .tool_versioned("knowledge-nest", VERSION, NestTool::open)
-        .tool_set(
-            "file-search+knowledge-nest",
-            ["file-search", "knowledge-nest"],
-        )
-        .agent(agent)
+        .tool_set(TOOLS[2], [TOOLS[0], TOOLS[1]])
+        .agent(agent.expect("an agent unless replaying"))
         .runs(runs)
         .progress(true)
         .run()?;
+    // The output of the Knowledge-Nest tools, read as the judge reads files (docs/eval.md 7.3).
+    let mut judges = Judges::new(tasks, Repos::new(&cache_dir(None)?));
+    let limit = report.limits.consumption;
+    for tool in &mut report.tools {
+        judges.rejudge_tool(tool, limit)?;
+    }
     report.write(&output)?;
     println!("{}", report.markdown());
     println!("Wrote the results to {}.", output.display());
@@ -196,99 +255,6 @@ fn nest(setup: &Setup, args: &[&str]) -> Result<Value> {
     Ok(value)
 }
 
-/// The largest source file the product loads (src/source_load.rs).
-const LOAD_LIMIT: u64 = 1024 * 1024;
-
-/// Code files that `loader.auto` does not claim. The project reads them as plain text through
-/// `loader.command`, as `loader.code` is not implemented yet (docs/transform.md).
-const CODE: &str = "c,h,cc,cpp,cxx,hpp,hh,hxx,m,mm,rb,php,kt,kts,swift,scala,sc,tcl,sh,bash,zsh,\
-ps1,lua,pl,pm,r,dart,ex,exs,erl,hrl,hs,ml,mli,clj,cljs,zig,nim,groovy,gradle,svelte,vue,css,\
-scss,less,html,xml,proto,cmake,ini,cfg,graphql,tf,el,vim,jl,fs,vb";
-
-/// Files of the repository a build would stop at: over the load limit, not UTF-8, or without text
-/// (a parser that returns no text stops the build). The walk skips what the scan skips (names
-/// starting with a dot, `node_modules`, links).
-fn unreadable(repo: &Path) -> Result<Vec<String>> {
-    fn walk(root: &Path, directory: &Path, found: &mut Vec<String>) -> std::io::Result<()> {
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let kind = entry.file_type()?;
-            if name.starts_with('.') || name == "node_modules" || kind.is_symlink() {
-                continue;
-            }
-            let path = entry.path();
-            if kind.is_dir() {
-                walk(root, &path, found)?;
-            } else if kind.is_file() {
-                let unreadable = entry.metadata()?.len() > LOAD_LIMIT
-                    || !std::str::from_utf8(&std::fs::read(&path)?)
-                        .is_ok_and(|text| !text.trim().is_empty());
-                if unreadable {
-                    let relative = path.strip_prefix(root).unwrap_or(&path);
-                    found.push(
-                        relative
-                            .components()
-                            .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                            .collect::<Vec<_>>()
-                            .join("/"),
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-    let mut found = Vec::new();
-    walk(repo, repo, &mut found)?;
-    found.sort();
-    Ok(found)
-}
-
-/// The configuration `nest init mcp` wrote, with the unreadable files excluded and the code files
-/// read as text.
-fn adapt(config: &str, excluded: &[String]) -> Result<String> {
-    let patterns = excluded
-        .iter()
-        // Glob characters in a name are escaped, so the pattern matches that file only.
-        .map(|file| {
-            let escaped: String = file
-                .chars()
-                .flat_map(|c| match c {
-                    '*' | '?' | '[' | ']' | '{' | '}' | '(' | ')' => {
-                        vec!['[', c, ']']
-                    }
-                    c => vec![c],
-                })
-                .collect();
-            serde_json::to_string(&escaped).expect("a string")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let reader = format!(
-        "    - use: loader.command\n      with:\n        match: [\"**/*.{{{CODE}}}\"]\n        \
-         command: [\"node\", \"-e\", \"process.stdin.pipe(process.stdout)\"]\n        \
-         input: stdin\n        output: text\n        version: \"{VERSION}\"\n        env: {{}}\n        \
-         timeout_ms: 120000\n        concurrency: 4\n    - use: loader.auto\n"
-    );
-    let mut adapted = config.to_owned();
-    for (from, to) in [
-        (
-            "        exclude: []\n",
-            format!("        exclude: [{patterns}]\n"),
-        ),
-        ("    - use: loader.auto\n", reader),
-    ] {
-        if !adapted.contains(from) {
-            return Err(tool_error(format!(
-                "the configuration of nest init mcp has no {:?}",
-                from.trim()
-            )));
-        }
-        adapted = adapted.replacen(from, &to, 1);
-    }
-    Ok(adapted)
-}
-
 /// `nest serve` of a project built over the repository of a task, as an MCP client sees it.
 struct NestTool {
     project: PathBuf,
@@ -321,15 +287,15 @@ impl NestTool {
                     &repo_arg,
                     "--no-embedding",
                     "--no-ocr",
+                    "--code",
                 ],
             )?;
-            let config_file = project.join("KnowledgeNestfile.yaml");
+            // The configuration --code wrote, as it is: it reads the code files, skips the files
+            // without text to index and excludes the outside code a repository holds.
             if let Some(config) = &setup.config {
                 let repo = repo_arg.replace('\\', "/");
+                let config_file = project.join("KnowledgeNestfile.yaml");
                 std::fs::write(&config_file, config.replace("${REPO}", &repo))?;
-            } else {
-                let config = std::fs::read_to_string(&config_file)?;
-                std::fs::write(&config_file, adapt(&config, &unreadable(repo)?)?)?;
             }
             nest(
                 setup,
@@ -438,11 +404,10 @@ impl McpTool for NestTool {
     }
 
     fn call(&mut self, name: &str, arguments: &Value) -> Result<ToolOutput> {
-        let inward = match name {
-            "knowledge_search" => "knowledge.search",
-            "knowledge_read" => "knowledge.read",
-            "knowledge_explore" => "knowledge.explore",
-            other => other,
+        // Every tool of serve is `knowledge.<name>`; the model sees `knowledge_<name>`.
+        let inward = match name.strip_prefix("knowledge_") {
+            Some(tool) => format!("knowledge.{tool}"),
+            None => name.to_owned(),
         };
         let result = self.request(
             "tools/call",
@@ -455,10 +420,12 @@ impl McpTool for NestTool {
             .filter_map(|part| part["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        let mut text = text;
+        for tool in ["read", "search", "tree", "grep", "explore"] {
+            text = text.replace(&format!("knowledge.{tool}"), &format!("knowledge_{tool}"));
+        }
         Ok(ToolOutput {
-            text: text
-                .replace("knowledge.read", "knowledge_read")
-                .replace("knowledge.search", "knowledge_search"),
+            text,
             error: result["isError"].as_bool().unwrap_or(false),
         })
     }

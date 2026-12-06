@@ -1157,7 +1157,7 @@ pub fn ensure_wiki(state: String) -> Result<()> {
 
 /// Loads source files for the `source` stage (see `source_load`). `host(id, kind, args, bytes)`
 /// parses the kinds Rust does not read and answers with `completeHostCall`. Resolves to
-/// `{ documents, warnings }` as JSON.
+/// `{ documents, warnings, unreadable }` as JSON.
 #[napi]
 pub fn load_corpus<'env>(
     env: &'env Env,
@@ -1180,9 +1180,10 @@ pub fn load_corpus<'env>(
             Ok(loaded) => {
                 // Built by hand: serde_json::Value would sort the keys of each document.
                 let text = format!(
-                    "{{\"documents\":{},\"warnings\":{}}}",
+                    "{{\"documents\":{},\"warnings\":{},\"unreadable\":{}}}",
                     serde_json::to_string(&loaded.documents).unwrap_or_default(),
-                    serde_json::to_string(&loaded.warnings).unwrap_or_default()
+                    serde_json::to_string(&loaded.warnings).unwrap_or_default(),
+                    serde_json::to_string(&loaded.unreadable).unwrap_or_default()
                 );
                 deferred.resolve(move |_| Ok(text));
             }

@@ -109,6 +109,13 @@ const UNSUPPORTED: Arg = arg(
     Kind::Enum(&["error", "skip"]),
     Presence::Default(Default::Str("error")),
 );
+/// `loader.auto` can also read the files no loader reads as text, when they are UTF-8 without
+/// NUL (docs/code.md 3).
+const AUTO_UNSUPPORTED: Arg = arg(
+    "unsupported",
+    Kind::Enum(&["error", "skip", "text"]),
+    Presence::Default(Default::Str("error")),
+);
 const MATCH: Arg = arg(
     "match",
     Kind::StrList {
@@ -258,7 +265,10 @@ fn build() -> Vec<ModuleInfo> {
         Module::new(
             "loader.auto",
             parser,
-            vec![UNSUPPORTED, choice("ocr", &["none", "loader.ocr"], "none")],
+            vec![
+                AUTO_UNSUPPORTED,
+                choice("ocr", &["none", "loader.ocr"], "none"),
+            ],
             "Route files that no other parser claimed by format, and extract the text and source positions.",
         ),
     ];
@@ -283,6 +293,12 @@ fn build() -> Vec<ModuleInfo> {
             description,
         ));
     }
+    list.push(Module::new(
+        "loader.code",
+        parser,
+        vec![MATCH],
+        "Read source code in the languages chunk.code.tree_sitter reads, as code.",
+    ));
     // The loaders of the extract stage on the framework (docs/extract.md), which nest source runs.
     for (name, description) in [
         (
@@ -348,6 +364,13 @@ fn build() -> Vec<ModuleInfo> {
             ("transform", "preprocess", "corpus", "corpus"),
             vec![choice("unicode", &["nfkc", "none"], "nfkc")],
             "Normalize text while preserving original positions.",
+        ),
+        // Before the chunk module, it splits the code it reads and leaves the rest to that module.
+        Module::new(
+            "chunk.code.tree_sitter",
+            ("transform", "preprocess", "corpus", "corpus"),
+            vec![int("max_chars", 1, 1_048_576, 1600)],
+            "Split code at functions, classes and other syntax units, with the definitions around each chunk as its context.",
         ),
         Module::new(
             "chunk.length",
@@ -424,6 +447,12 @@ fn build() -> Vec<ModuleInfo> {
                 ),
             ],
             "Build the BM25 keyword index.",
+        ),
+        Module::new(
+            "index.outline",
+            ("index", "index", "chunks", "index"),
+            vec![],
+            "List the definitions of each code file and the headings of each Markdown file, which knowledge.tree and knowledge.grep show.",
         ),
         Module::new(
             "index.vector",
@@ -872,7 +901,7 @@ mod tests {
     #[test]
     fn describes_modules_in_registration_order() {
         let names: Vec<_> = modules().iter().map(|module| module.name).collect();
-        assert_eq!(names.len(), 29);
+        assert_eq!(names.len(), 32);
         assert_eq!(names[0], "source.filesystem");
         let text = serde_json::to_string(module("hannoy.index").unwrap()).unwrap();
         assert!(

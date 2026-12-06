@@ -143,6 +143,11 @@ pub struct Serving {
     active: Mutex<Active>,
     /// What the index served at startup holds, for the descriptions of the MCP tools.
     about: Option<String>,
+    /// The build served at startup has outlines (`index.outline`): `knowledge.tree` and
+    /// `knowledge.grep` are offered (docs/code.md 5.5).
+    code: bool,
+    /// What the code tools read, for the index it was read from.
+    view: Mutex<Option<(String, Arc<crate::code_tools::View>)>>,
 }
 
 /// Where the builds to serve come from.
@@ -360,20 +365,29 @@ impl Serving {
             uses_vector,
             builds,
             about: None,
+            code: false,
+            view: Mutex::new(None),
             active: Mutex::new(Active {
                 compatible: initial.clone(),
                 indexes: HashMap::new(),
             }),
         };
         let first = serving.open_build(&initial)?;
-        serving.about =
-            holdings(&Path::new(&serving.request.paths.artifacts).join(index_of(&initial)));
+        let directory = Path::new(&serving.request.paths.artifacts).join(index_of(&initial));
+        serving.about = holdings(&directory);
+        serving.code = directory.join(crate::outline::FILE).exists();
         serving
             .active
             .get_mut()
             .map_err(|_| StageError::plain("Could not open the serving build."))?
             .indexes
             .insert(index_of(&initial), first);
+        // A code project says what it holds as a map of its code (docs/code.md 5.5).
+        if serving.code
+            && let Ok(view) = serving.code_view(&Cancellation::default())
+        {
+            serving.about = Some(crate::code_tools::map(&view));
+        }
         Ok(serving)
     }
 
@@ -503,6 +517,65 @@ impl Serving {
         outcome
     }
 
+    /// What `knowledge.tree` and `knowledge.grep` read in the build to use: its documents, their
+    /// outlines and the files it did not read. Read once per build.
+    fn code_view(&self, cancel: &Cancellation) -> Result<Arc<crate::code_tools::View>, StageError> {
+        self.with_active(|database, _, build| {
+            let index = index_of(build);
+            if let Ok(view) = self.view.lock()
+                && let Some((read, view)) = view.as_ref()
+                && *read == index
+            {
+                return Ok(view.clone());
+            }
+            let directory = Path::new(&self.request.paths.artifacts).join(&index);
+            let outline = crate::outline::OutlineIndex::load(&directory).ok_or_else(|| {
+                StageError::plain(
+                    "The build served has no outlines. Add index.outline to index and run nest build.",
+                )
+            })?;
+            let snapshot = database
+                .snapshot_documents(cancel)
+                .map_err(StageError::native)?;
+            let mut files: Vec<crate::code_tools::File> = snapshot
+                .documents
+                .into_iter()
+                .map(|document| crate::code_tools::File {
+                    source: document.evidence.source.source_id,
+                    path: document.evidence.source.object_id,
+                    content: document.content,
+                })
+                .collect();
+            files.sort_by(|a, b| (&a.source, &a.path).cmp(&(&b.source, &b.path)));
+            let mut sources: Vec<crate::code_tools::Source> = Vec::new();
+            for file in &files {
+                if sources.last().is_none_or(|source| source.id != file.source) {
+                    sources.push(crate::code_tools::Source {
+                        id: file.source.clone(),
+                        unread: 0,
+                    });
+                }
+            }
+            for skipped in crate::index_stage::items(field(build, "skipped")) {
+                if let Some(source) = sources
+                    .iter_mut()
+                    .find(|source| Some(source.id.as_str()) == string_field(skipped, "source_id"))
+                {
+                    source.unread += 1;
+                }
+            }
+            let view = Arc::new(crate::code_tools::View {
+                sources,
+                files,
+                outline,
+            });
+            if let Ok(mut cached) = self.view.lock() {
+                *cached = Some((index, view.clone()));
+            }
+            Ok(view)
+        })
+    }
+
     /// The project search of a request on the build to use.
     pub fn search(
         &self,
@@ -521,6 +594,7 @@ impl Serving {
                 limit,
                 budget_chars,
                 source_ids,
+                None,
                 cancel,
             )
         })
@@ -536,6 +610,7 @@ impl Serving {
         limit: Option<f64>,
         budget_chars: Option<f64>,
         source_ids: Option<Vec<String>>,
+        objects: Option<Vec<(String, String)>>,
         cancel: &Cancellation,
     ) -> Result<ConfigValue, StageError> {
         let models = self.host.search_models(build).map_err(StageError::plain)?;
@@ -560,6 +635,7 @@ impl Serving {
                 limit,
                 budget_chars,
                 source_ids,
+                objects,
                 build: build.clone(),
                 rerank_models: crate::index_stage::items(field(&models, "rerankModels")).to_vec(),
             },
@@ -590,8 +666,9 @@ impl Serving {
             ));
         };
         self.with_active(|database, vectors, build| {
-            let search =
-                self.search_on(database, vectors, build, query, None, None, None, cancel)?;
+            let search = self.search_on(
+                database, vectors, build, query, None, None, None, None, cancel,
+            )?;
             crate::generate::answer(
                 &AnswerRequest {
                     plan: self.request.ask.clone(),
@@ -682,6 +759,48 @@ impl McpHost for Serving {
 
     fn read(&self, evidence: &Evidence, cancel: &Cancellation) -> Result<String, String> {
         Serving::read(self, evidence, cancel).map_err(|error| error.message)
+    }
+
+    fn code_tools(&self) -> bool {
+        self.code
+    }
+
+    fn tree(&self, arguments: &Value, cancel: &Cancellation) -> Result<String, String> {
+        let view = self.code_view(cancel).map_err(|error| error.message)?;
+        crate::code_tools::tree(&view, arguments)
+    }
+
+    fn grep(&self, arguments: &Value, cancel: &Cancellation) -> Result<String, String> {
+        let view = self.code_view(cancel).map_err(|error| error.message)?;
+        crate::code_tools::grep(&view, arguments, cancel)
+    }
+
+    fn code_search(&self, arguments: &Value, cancel: &Cancellation) -> Result<String, String> {
+        let view = self.code_view(cancel).map_err(|error| error.message)?;
+        let request = crate::code_tools::SearchRequest::new(&view, arguments)?;
+        let found = match &request.files {
+            Some(files) if files.is_empty() => {
+                return Ok(crate::code_tools::no_files(&view, &request.path));
+            }
+            files => self
+                .with_active(|database, vectors, build| {
+                    self.search_on(
+                        database,
+                        vectors,
+                        build,
+                        &request.query,
+                        Some(request.fetch as f64),
+                        None,
+                        None,
+                        files.clone(),
+                        cancel,
+                    )
+                })
+                .map_err(|error| error.message)?,
+        };
+        let found: Value = serde_json::from_str(&found.to_js_json())
+            .map_err(|_| "Could not read the search result.".to_owned())?;
+        Ok(crate::code_tools::places(&view, &request, &found))
     }
 
     fn document(
