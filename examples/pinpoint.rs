@@ -39,7 +39,7 @@ use rejudge::{Judges, rejudge_folder};
 use serde_json::{Value, json};
 
 /// The version of this tool, for `run.json`. It changes with what the tool does around serve.
-const VERSION: &str = "7";
+const VERSION: &str = "8";
 
 /// The prefix of the folders of the projects, checked before one is removed.
 const PROJECT_PREFIX: &str = "task-";
