@@ -92,7 +92,7 @@ register('chunk.context', 'transform', 'context', 'chunks', 'chunks', {
 }, "Give each chunk its place in its document, which the index searches before the chunk's text: the document's name, the headings above the chunk (Markdown headings, or numbered and marked lines of other text), and optionally a short description a chat model writes from the document. Search results keep the chunk's own range and text.",
 (input) => input);
 register('index.keyword', 'index', 'index', 'chunks', 'index', {
-  tokenizer: choice(['lindera', 'trigram', 'word'], 'lindera'),
+  tokenizer: choice(['lindera', 'trigram', 'word', 'code'], 'lindera'),
   user_dictionary: z.string().trim().min(1).nullable().optional(),
   short_query: z.enum(['bigram', 'none']).optional(),
 }, 'Build the BM25 keyword index.', (input, args, ctx) => ctx.index(input, args));

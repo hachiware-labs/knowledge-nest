@@ -13,7 +13,7 @@ use tantivy::query::{
 use tantivy::schema::{
     Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions, Value,
 };
-use tantivy::tokenizer::WhitespaceTokenizer;
+use tantivy::tokenizer::{Token, TokenStream, Tokenizer, WhitespaceTokenizer};
 use tantivy::{
     DocAddress, Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, TERMINATED,
     TantivyDocument, Term, doc,
@@ -36,6 +36,8 @@ pub(crate) struct KeywordOptions<'a> {
     pub ngrams: bool,
     pub bigrams: bool,
     pub japanese: bool,
+    /// Identifiers whole and in parts, other text with Lindera (`tokenizer: code`).
+    pub code: bool,
     pub user_dictionary: Option<&'a Path>,
 }
 
@@ -43,11 +45,17 @@ enum KeywordTokenizer {
     Word,
     Trigram { bigrams: bool },
     Japanese(Box<JapaneseTokenizer>),
+    Code(Box<JapaneseTokenizer>),
 }
 
 impl KeywordTokenizer {
     fn open(options: KeywordOptions<'_>) -> Result<Self> {
-        if options.japanese {
+        if options.code {
+            if options.japanese || options.ngrams || options.bigrams {
+                return Err(Error::Invalid("Choose code keyword tokenization alone"));
+            }
+            Ok(Self::Code(Box::new(JapaneseTokenizer::open(None)?)))
+        } else if options.japanese {
             if options.ngrams || options.bigrams {
                 return Err(Error::Invalid(
                     "Choose Japanese keyword tokenization or n-grams",
@@ -70,11 +78,87 @@ impl KeywordTokenizer {
             Self::Japanese(tokenizer) => Ok(tokenizer.terms(text)?.join(" ")),
             Self::Trigram { bigrams } => Ok(indexed_terms(text, true, *bigrams)),
             Self::Word => Ok(indexed_terms(text, false, false)),
+            Self::Code(tokenizer) => code_terms(text, tokenizer),
         }
     }
 
     fn ngrams(&self) -> bool {
         matches!(self, Self::Trigram { .. })
+    }
+
+    /// The Tantivy tokenizer that reads the terms: code indexes put the parts of an identifier at
+    /// its position.
+    fn words(&self) -> &'static str {
+        match self {
+            Self::Code(_) => CODE_WORDS,
+            _ => WORDS,
+        }
+    }
+}
+
+const WORDS: &str = "knowledge-nest-words";
+const CODE_WORDS: &str = "knowledge-nest-code-words";
+/// Marks a term that takes the position of the term before it.
+const SAME_POSITION: char = '+';
+
+/// Splits on whitespace like `WhitespaceTokenizer`, but a term that starts with `+` takes the
+/// position of the term before it, so the parts of an identifier sit where the identifier is
+/// (docs/index.md 10).
+#[derive(Clone, Default)]
+struct CodeWords(Token);
+
+struct CodeWordStream<'a> {
+    text: &'a str,
+    offset: usize,
+    token: &'a mut Token,
+}
+
+impl Tokenizer for CodeWords {
+    type TokenStream<'a> = CodeWordStream<'a>;
+
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> CodeWordStream<'a> {
+        self.0.reset();
+        CodeWordStream {
+            text,
+            offset: 0,
+            token: &mut self.0,
+        }
+    }
+}
+
+impl TokenStream for CodeWordStream<'_> {
+    fn advance(&mut self) -> bool {
+        let Some(start) = self.text[self.offset..]
+            .find(|ch: char| !ch.is_whitespace())
+            .map(|start| self.offset + start)
+        else {
+            return false;
+        };
+        let end = self.text[start..]
+            .find(char::is_whitespace)
+            .map_or(self.text.len(), |length| start + length);
+        self.offset = end;
+        let word = &self.text[start..end];
+        let (word, start) = match word.strip_prefix(SAME_POSITION) {
+            Some(part) if self.token.position != usize::MAX => (part, start + 1),
+            _ => {
+                self.token.position = self.token.position.wrapping_add(1);
+                (word, start)
+            }
+        };
+        self.token.offset_from = start;
+        self.token.offset_to = end;
+        self.token.text.clear();
+        self.token.text.push_str(word);
+        true
+    }
+
+    fn token(&self) -> &Token {
+        self.token
+    }
+
+    fn token_mut(&mut self) -> &mut Token {
+        self.token
     }
 }
 
@@ -140,7 +224,7 @@ impl KeywordIndex {
         let mut schema = Schema::builder();
         let terms = TextOptions::default().set_indexing_options(
             TextFieldIndexing::default()
-                .set_tokenizer("knowledge-nest-words")
+                .set_tokenizer(tokenizer.words())
                 .set_index_option(IndexRecordOption::WithFreqsAndPositions),
         );
         let source_id = schema.add_text_field("source_id", STRING);
@@ -166,7 +250,10 @@ impl KeywordIndex {
         let index = Index::open_or_create(directory, schema.build())?;
         index
             .tokenizers()
-            .register("knowledge-nest-words", WhitespaceTokenizer::default());
+            .register(WORDS, WhitespaceTokenizer::default());
+        index
+            .tokenizers()
+            .register(CODE_WORDS, CodeWords::default());
         // No watcher on `meta.json`: this handle reloads after its own commits, a CLI build writes
         // a new folder that `serve` opens, and another handle sees changes when it opens again.
         // On Windows the watcher's reads made commits fail while it held the file open.
@@ -510,6 +597,7 @@ impl KeywordSnapshot<'_> {
     ) -> Result<usize> {
         cancel.check()?;
         let japanese_terms;
+        let code_words;
         let mut light;
         let groups;
         let query = if let KeywordTokenizer::Japanese(tokenizer) = &self.index.tokenizer {
@@ -535,6 +623,21 @@ impl KeywordSnapshot<'_> {
             }
             validate_query_size(&groups)?;
             self.japanese_query(&groups, &japanese_terms, &light)
+        } else if let KeywordTokenizer::Code(tokenizer) = &self.index.tokenizer {
+            validate_query_input(input)?;
+            code_words = code_query_words(input, tokenizer)?;
+            let mut seen = HashSet::new();
+            let words = code_words
+                .iter()
+                .filter(|(word, _)| seen.insert(word.to_lowercase()))
+                .map(|(word, cjk)| (word.as_str(), *cjk))
+                .collect();
+            groups = self.within_limit(words, long, cancel)?;
+            if groups.is_empty() {
+                return Ok(0);
+            }
+            validate_query_size(&groups)?;
+            self.any_term(&groups)
         } else {
             groups = match long {
                 LongQuery::Refuse => query_groups(input)?,
@@ -712,22 +815,13 @@ impl KeywordSnapshot<'_> {
     }
 
     fn term_queries(&self, word: &str, cjk: bool) -> [Box<dyn Query>; 2] {
+        let query = |field| match &self.index.tokenizer {
+            KeywordTokenizer::Code(_) => code_query(field, word, cjk),
+            tokenizer => field_query(field, word, cjk, tokenizer.ngrams()),
+        };
         [
-            Box::new(BoostQuery::new(
-                field_query(
-                    self.index.title_terms,
-                    word,
-                    cjk,
-                    self.index.tokenizer.ngrams(),
-                ),
-                2.0,
-            )),
-            field_query(
-                self.index.body_terms,
-                word,
-                cjk,
-                self.index.tokenizer.ngrams(),
-            ),
+            Box::new(BoostQuery::new(query(self.index.title_terms), 2.0)),
+            query(self.index.body_terms),
         ]
     }
 
@@ -772,7 +866,10 @@ impl KeywordSnapshot<'_> {
         if let Some(object) = self.find_object(&url_key(url), sources)? {
             return Ok(Some(object));
         }
-        if matches!(self.index.tokenizer, KeywordTokenizer::Japanese(_)) {
+        if matches!(
+            self.index.tokenizer,
+            KeywordTokenizer::Japanese(_) | KeywordTokenizer::Code(_)
+        ) {
             return Ok(None);
         }
         // Older indices lack URL keys. Narrow by file name and verify the stored URL exactly.
@@ -1152,6 +1249,118 @@ fn indexed_terms(text: &str, ngrams: bool, bigrams: bool) -> String {
     terms
 }
 
+/// The terms of a code index (`tokenizer: code`, docs/index.md 10): each identifier lowercased
+/// whole, with its parts at the same position, and other text in the words of Lindera.
+fn code_terms(text: &str, japanese: &JapaneseTokenizer) -> Result<String> {
+    let mut terms = String::with_capacity(text.len() * 2);
+    for (word, cjk) in word_groups(text) {
+        if cjk {
+            for term in japanese.terms(word)? {
+                terms.push_str(&term);
+                terms.push(' ');
+            }
+        } else if word.len() <= MAX_TERM_BYTES {
+            let whole = word.to_lowercase();
+            let mut parts = identifier_parts(word);
+            parts.dedup();
+            terms.push_str(&whole);
+            terms.push(' ');
+            for part in parts.iter().filter(|part| **part != whole) {
+                terms.push(SAME_POSITION);
+                terms.push_str(part);
+                terms.push(' ');
+            }
+        }
+        // A position gap prevents phrases from crossing word or punctuation boundaries.
+        terms.push_str("! ");
+    }
+    Ok(terms)
+}
+
+/// The words of a query on a code index: identifiers as written, and the words of Lindera in
+/// other text, marked `true`. Light words such as 「する」 count only when nothing else is asked.
+fn code_query_words(input: &str, japanese: &JapaneseTokenizer) -> Result<Vec<(String, bool)>> {
+    let mut words = Vec::new();
+    let mut light = HashSet::new();
+    for (word, cjk) in word_groups(input) {
+        if cjk {
+            let (terms, light_terms) = japanese.query_terms(word)?;
+            light.extend(light_terms);
+            words.extend(
+                terms
+                    .into_iter()
+                    .filter(|term| term != GAP)
+                    .map(|term| (term, true)),
+            );
+        } else {
+            words.push((word.to_owned(), false));
+        }
+    }
+    let heavy = |(word, cjk): &(String, bool)| !*cjk || !light.contains(word);
+    if words.iter().any(heavy) {
+        words.retain(heavy);
+    }
+    Ok(words)
+}
+
+/// A word of a query on a code index: the whole identifier, or all of its parts. A chunk with only
+/// one of the parts does not match (docs/index.md 10).
+fn code_query(field: Field, word: &str, cjk: bool) -> Box<dyn Query> {
+    let term = |text: &str| -> Box<dyn Query> {
+        Box::new(TermQuery::new(
+            Term::from_field_text(field, text),
+            IndexRecordOption::WithFreqs,
+        ))
+    };
+    let whole = word.to_lowercase();
+    let parts = if cjk {
+        Vec::new()
+    } else {
+        identifier_parts(word)
+    };
+    if parts.is_empty() || parts == [whole.as_str()] {
+        return term(&whole);
+    }
+    Box::new(BooleanQuery::union(vec![
+        term(&whole),
+        Box::new(BooleanQuery::intersection(
+            parts.iter().map(|part| term(part)).collect(),
+        )),
+    ]))
+}
+
+/// The parts of an identifier, lowercased: split at `_`, where an upper-case letter starts a word,
+/// and between letters and digits. `getUserName` → get, user, name; `HTTPServer` → http, server.
+fn identifier_parts(word: &str) -> Vec<String> {
+    let chars: Vec<char> = word.chars().collect();
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == '_' {
+            if !part.is_empty() {
+                parts.push(std::mem::take(&mut part));
+            }
+            continue;
+        }
+        if let Some(&before) = i.checked_sub(1).map(|i| &chars[i]) {
+            let next = chars.get(i + 1);
+            let starts = (before.is_lowercase() && ch.is_uppercase())
+                || (before.is_uppercase()
+                    && ch.is_uppercase()
+                    && next.is_some_and(|next| next.is_lowercase()))
+                || (before != '_' && before.is_numeric() != ch.is_numeric());
+            if starts && !part.is_empty() {
+                parts.push(std::mem::take(&mut part));
+            }
+        }
+        part.extend(ch.to_lowercase());
+    }
+    if !part.is_empty() {
+        parts.push(part);
+    }
+    parts
+}
+
 fn word_groups(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let mut chars = text.char_indices().peekable();
     std::iter::from_fn(move || {
@@ -1181,5 +1390,105 @@ fn word_kind(ch: char) -> Option<bool> {
         Some(false)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{KnowledgeBase, SourceDocument};
+
+    #[test]
+    fn splits_identifiers_into_their_parts() {
+        let parts = |word| identifier_parts(word);
+        assert_eq!(parts("getUserName"), ["get", "user", "name"]);
+        assert_eq!(parts("HTTPServer"), ["http", "server"]);
+        assert_eq!(parts("pump_check"), ["pump", "check"]);
+        assert_eq!(parts("__init__"), ["init"]);
+        assert_eq!(parts("utf8Decode"), ["utf", "8", "decode"]);
+        assert_eq!(parts("display"), ["display"]);
+    }
+
+    #[test]
+    fn puts_the_parts_of_an_identifier_at_its_position() {
+        let japanese = JapaneseTokenizer::open(None).unwrap();
+        let terms = code_terms("getUserName(x) ポンプを点検", &japanese).unwrap();
+        assert!(
+            terms.starts_with("getusername +get +user +name ! x ! "),
+            "{terms}"
+        );
+        assert!(
+            terms.contains("ポンプ") && terms.contains("点検"),
+            "{terms}"
+        );
+        let mut words = CodeWords::default();
+        let mut stream = words.token_stream("getusername +get +user ! x");
+        let mut tokens = Vec::new();
+        while stream.advance() {
+            tokens.push((stream.token().text.clone(), stream.token().position));
+        }
+        let expected = [
+            ("getusername", 0),
+            ("get", 0),
+            ("user", 0),
+            ("!", 1),
+            ("x", 2),
+        ];
+        assert_eq!(
+            tokens,
+            expected.map(|(text, position)| (text.to_owned(), position))
+        );
+    }
+
+    #[test]
+    fn finds_an_identifier_whole_or_by_all_of_its_parts() {
+        let root = tempfile::tempdir().unwrap();
+        let cancel = Cancellation::default();
+        let options = KeywordOptions {
+            code: true,
+            ..KeywordOptions::default()
+        };
+        let base = KnowledgeBase::open_with_options(
+            root.path(),
+            CorpusBackend::default(),
+            None,
+            options,
+            &cancel,
+        )
+        .unwrap();
+        let document = |name: &str, content: &str| SourceDocument {
+            object_id: name.into(),
+            url: format!("file:///{name}"),
+            format: DocumentFormat::Text,
+            content: content.into(),
+        };
+        base.replace_documents(
+            "code",
+            vec![
+                document("a.rs", "fn pump_check() -> bool { true }"),
+                document("b.rs", "fn pump() {}\nfn check() {}"),
+                document("c.rs", "fn check_valve() {}"),
+                document("d.ts", "const displayName = getUserName();"),
+                document("e.md", "ポンプを点検する手順"),
+            ],
+            &cancel,
+        )
+        .unwrap();
+        let found = |query: &str| -> Vec<String> {
+            base.search(query, 10, &cancel)
+                .unwrap()
+                .hits
+                .into_iter()
+                .map(|hit| hit.evidence.source.object_id)
+                .collect()
+        };
+        assert_eq!(found("pump_check"), ["a.rs", "b.rs"]);
+        // pumpCheck is no identifier here: both have its parts.
+        let mut parts = found("pumpCheck");
+        parts.sort();
+        assert_eq!(parts, ["a.rs", "b.rs"]);
+        assert_eq!(found("display"), ["d.ts"]);
+        assert_eq!(found("get_user_name"), ["d.ts"]);
+        assert_eq!(found("点検"), ["e.md"]);
     }
 }

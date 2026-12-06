@@ -2303,7 +2303,10 @@ pub fn code_template(path: &str) -> ConfigValue {
             stage(vec![
                 entry(
                     "index.keyword",
-                    object(vec![("user_dictionary", ConfigValue::Null)]),
+                    object(vec![
+                        ("tokenizer", text("code")),
+                        ("user_dictionary", ConfigValue::Null),
+                    ]),
                 ),
                 object(vec![("use", text("index.outline"))]),
             ]),

@@ -203,7 +203,7 @@ BM25 のキーワード索引を作ります。
 
 | 引数 | 型 | 既定値 | 範囲・候補 |
 | --- | --- | --- | --- |
-| `tokenizer` | 列挙 | `"lindera"` | `lindera`、`trigram`、`word` |
+| `tokenizer` | 列挙 | `"lindera"` | `lindera`、`trigram`、`word`、`code` |
 | `user_dictionary` | 文字列または null | 省略可 | — |
 | `short_query` | 列挙 | 省略可 | `bigram`、`none` |
 

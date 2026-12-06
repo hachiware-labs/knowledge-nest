@@ -268,7 +268,19 @@ pub fn search_config_id(request: &SearchSettings, with_options: bool) -> String 
         }
     }
     let keyword = field(&request.build, "keyword");
-    if keyword.and_then(|keyword| string_field(keyword, "tokenizer")) == Some("lindera")
+    let tokenizer = keyword.and_then(|keyword| string_field(keyword, "tokenizer"));
+    if tokenizer == Some("code")
+        && plan
+            .iter()
+            .any(|module| module_use(module) == "retrieval.keyword")
+    {
+        // How a query is split on a code index (docs/index.md 10).
+        options.push((
+            "keyword".into(),
+            ConfigValue::Array(vec![text("search.code-v1")]),
+        ));
+    }
+    if tokenizer == Some("lindera")
         && plan
             .iter()
             .any(|module| module_use(module) == "retrieval.keyword")

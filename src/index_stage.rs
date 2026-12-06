@@ -423,6 +423,7 @@ pub(crate) fn keyword_options<'a>(
         ngrams: false,
         bigrams: false,
         japanese: false,
+        code: false,
         user_dictionary: None,
     };
     let Some(keyword) = keyword else {
@@ -433,6 +434,7 @@ pub(crate) fn keyword_options<'a>(
             options.japanese = true;
             options.user_dictionary = snapshot;
         }
+        Some("code") => options.code = true,
         Some("word") => {}
         _ => {
             options.ngrams = true;
@@ -923,7 +925,8 @@ pub fn run(
                     }
                 };
                 if outline {
-                    write_outlines(&location, cancel)?;
+                    let options = keyword_options(keyword.as_ref(), snapshot.as_deref());
+                    write_outlines(&location, options, cancel)?;
                 }
                 let documents = KnowledgeBase::inspect_index(&location, cancel)
                     .map_err(StageError::native)?
@@ -1179,8 +1182,15 @@ struct VectorBuild<'a> {
 /// files, and returns the `vector` field of the build manifest.
 /// `index.outline`: the outlines of the documents of the index at `location`, read whole, written
 /// next to it (docs/index.md 4.3).
-fn write_outlines(location: &Path, cancel: &Cancellation) -> Result<(), StageError> {
-    let database = KnowledgeBase::open(location, cancel).map_err(StageError::native)?;
+fn write_outlines(
+    location: &Path,
+    options: KeywordOptions<'_>,
+    cancel: &Cancellation,
+) -> Result<(), StageError> {
+    // The index is opened as it was built: a code index reads its terms with its own tokenizer.
+    let database =
+        KnowledgeBase::open_with_options(location, CorpusBackend::Sqlite, None, options, cancel)
+            .map_err(StageError::native)?;
     let snapshot = database
         .snapshot_documents(cancel)
         .map_err(StageError::native)?;

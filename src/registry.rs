@@ -431,7 +431,7 @@ fn build() -> Vec<ModuleInfo> {
             "index.keyword",
             ("index", "index", "chunks", "index"),
             vec![
-                choice("tokenizer", &["lindera", "trigram", "word"], "lindera"),
+                choice("tokenizer", &["lindera", "trigram", "word", "code"], "lindera"),
                 arg(
                     "user_dictionary",
                     Kind::Str {

@@ -289,7 +289,7 @@ Hit { slot: 5 }
 - **`hannoy.index` と `hannoy.search` はなくす。** `hannoy.index` は `index.vector` の `backend: hannoy` に、`hannoy.search` は `retrieval.vector` になる。`ef_search` は `retrieval.vector` の引数になる。`nest validate` は、古い名前を新しい書き方を添えて誤りにする。
 - **同じモジュールを複数並べてよい。** `tokenizer` の違う2つの `index.keyword` を並べれば、Lindera と trigram の両方を引いて融合できる。辞書にない語、型番、略語の取りこぼしが減る。
 - **`metric` は、今は `cosine` だけである。**
-- **`tokenizer: code` は、識別子を分けて、全体も残す。** 英数字と `_` の続きを1つの識別子とし、小文字にした全体と、`_`、`-`、大文字の始まり、文字と数字の境目で分けた部分を、同じ位置に置く。例：`getUserName` → `getusername`、`get`、`user`、`name`。`pump_check` → `pump_check`、`pump`、`check`。識別子でない日本語などの続きは、`lindera` で分ける。問い合わせも同じ規則で分けるので、`pump_check` で探すと、全体の合う定義が上に来る。`display` で `displayName` も引ける。ソースコードのリポジトリのために使う（[コードを扱う](code.md)）。
+- **`tokenizer: code` は、識別子を分けて、全体も残す。** 英数字と `_` の続きを1つの識別子とし、小文字にした全体と、`_`、`-`、大文字の始まり、文字と数字の境目で分けた部分を、同じ位置に置く。例：`getUserName` → `getusername`、`get`、`user`、`name`。`pump_check` → `pump_check`、`pump`、`check`。識別子でない日本語などの続きは、`lindera` で分ける（`user_dictionary` は読まない）。問い合わせも同じ規則で分け、識別子ごとに、全体か、部分のすべてに合うチャンクを引く。部分の1つ（`check` など）だけに合うチャンクは引かない。全体に合うチャンクは部分にも合うので点が高く、`pump_check` で探すと、全体の合う定義が上に来る。`display` で `displayName` も引ける。ソースコードのリポジトリのために使う（[コードを扱う](code.md)）。
 - **`index.outline` は、取り込んだコードの定義の一覧を作る**（4.3節）。名前にライブラリを付けないが、読むのはコードの Tree-sitter と、Markdown の見出しの pulldown-cmark だけである。別の読み方（ctags など）を足すときは、作り方に読み方を入れ、同じ型を作る。
 
 ## 11 今の範囲と、これから足す索引
@@ -299,7 +299,7 @@ Hit { slot: 5 }
 | Lindera の BM25 | `Bm25Index<lindera>` | 設計して実装する |
 | trigram の BM25 | `Bm25Index<trigram>` | 設計して実装する |
 | テキストのベクトル | `VectorIndex<text, …>` | 設計して実装する |
-| コードの識別子を分けた BM25 | `Bm25Index<code>` | 設計した。前の仕組みに入れる（[コードを扱う](code.md) 9節） |
+| コードの識別子を分けた BM25 | `Bm25Index<code>` | 前の仕組みに入れた（[コードを扱う](code.md) 9節） |
 | コードの定義の一覧 | `OutlineIndex` | 前の仕組みに入れた（[コードを扱う](code.md) 9節） |
 | 学習した疎ベクトル（SPLADE、BGE-M3 の sparse） | `SparseIndex<model>` | 型の形だけ決める。チャンクごとの特徴（語と重み）を持ち、同じ番号で融合できる |
 | 想定質問のベクトル | `VectorIndex<questions, …>` | 型の形だけ決める。変換の doc2query と合わせる |

@@ -103,6 +103,7 @@ pub fn open_native(
             ngrams: keyword_ngrams.unwrap_or(false),
             bigrams: keyword_bigrams.unwrap_or(false),
             japanese: keyword_japanese.is_some(),
+            code: false,
             user_dictionary: keyword_japanese
                 .as_ref()
                 .and_then(|options| options.user_dictionary.as_deref())
