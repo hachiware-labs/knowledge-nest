@@ -32,8 +32,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use chat_agent::{ChatAgent, OPTIONS, take_option};
 use pinpoint_bench::catalog::{self, CORE};
 use pinpoint_bench::{
-    Datasets, Error, ErrorKind, FILE_SEARCH_VERSION, FileSearch, McpTool, Repos, Result, Runner,
-    TaskSource, ToolDefinition, ToolOutput, cache_dir,
+    Datasets, Error, ErrorKind, FILE_SEARCH_VERSION, FileSearch, JsonlTasks, McpTool, Repos,
+    Result, Runner, TaskSource, ToolDefinition, ToolOutput, cache_dir,
 };
 use rejudge::{Judges, rejudge_folder};
 use serde_json::{Value, json};
@@ -47,7 +47,8 @@ const PROJECT_PREFIX: &str = "task-";
 const HELP: &str = "\
 usage: pinpoint [SET] [OUTPUT] [options]
 
-  SET                          the task set (default: core:smoke)
+  SET                          the task set (default: core:smoke), or a task file as
+                               file:<path>
   OUTPUT                       the folder of the results (default: target/bench/pinpoint)
   --runs N                     solves of each task (default: 1)
   --config FILE                a KnowledgeNestfile.yaml for the projects, in place of the one
@@ -71,6 +72,16 @@ const TOOLS: [&str; 3] = [
 
 fn main() -> std::process::ExitCode {
     chat_agent::exit(run())
+}
+
+/// The tasks of SET: a task set of the datasets, or a task file as `file:<path>`, such as one
+/// task to measure again.
+fn task_source(set: &str) -> Result<Box<dyn TaskSource>> {
+    match set.strip_prefix("file:") {
+        Some(path) if !path.is_empty() => Ok(Box::new(JsonlTasks::new(path))),
+        Some(_) => Err(usage("give a path after file:")),
+        None => Ok(Box::new(Datasets::new(&cache_dir(None)?).resolve(set)?)),
+    }
 }
 
 fn usage(message: impl Into<String>) -> Error {
@@ -111,8 +122,7 @@ fn run() -> Result<()> {
                 .cloned()
                 .unwrap_or_else(|| "target/bench/pinpoint".into()),
         );
-        let datasets = Datasets::new(&cache_dir(None)?);
-        let tasks = datasets.resolve(&set)?.tasks()?;
+        let tasks = task_source(&set)?.tasks()?;
         let mut judges = Judges::new(tasks, Repos::new(&cache_dir(None)?));
         println!("{}", rejudge_folder(&output, &TOOLS, &mut judges)?);
         println!("Scored the results in {} again.", output.display());
@@ -167,8 +177,7 @@ fn run() -> Result<()> {
     let _ = SETUP.set(Setup { nest, config, root });
 
     if let Some(from) = replay_from {
-        let datasets = Datasets::new(&cache_dir(None)?);
-        let tasks = datasets.resolve(&set)?.tasks()?;
+        let tasks = task_source(&set)?.tasks()?;
         let mut judges = Judges::new(tasks, Repos::new(&cache_dir(None)?));
         let markdown = replay::replay(&from, &TOOLS[1..], &output, &mut judges, NestTool::open)?;
         std::fs::create_dir_all(&output)?;
@@ -190,9 +199,9 @@ fn run() -> Result<()> {
         }
     }
 
-    let tasks = datasets.resolve(&set)?.tasks()?;
+    let tasks = task_source(&set)?.tasks()?;
     let mut report = Runner::new()
-        .source(datasets.resolve(&set)?)
+        .boxed_source(task_source(&set)?)
         // The first tool is what the others are compared with.
         .tool_versioned("file-search", FILE_SEARCH_VERSION, FileSearch::open)
         .tool_versioned("knowledge-nest", VERSION, NestTool::open)

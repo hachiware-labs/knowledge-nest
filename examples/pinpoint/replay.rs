@@ -200,8 +200,10 @@ fn markdown(calls: &BTreeMap<String, Calls>, runs: &[Run]) -> String {
             mean(true),
             median(false),
             median(true),
-            of.first().map_or(0, |run| run.before.definitions_consumption),
-            of.first().map_or(0, |run| run.after.definitions_consumption),
+            of.first()
+                .map_or(0, |run| run.before.definitions_consumption),
+            of.first()
+                .map_or(0, |run| run.after.definitions_consumption),
         ));
     }
     out.push_str("\nBy task (gold hunks reached, consumption):\n\n");
