@@ -194,7 +194,31 @@ impl Embedder {
     }
 
     /// Embeds `input` and returns one unit-length vector per text, in order.
+    ///
+    /// A zero vector, which Ollama returns now and then for a text in a batch, is asked for again
+    /// with that text alone, up to `ZERO_RETRIES` times (docs/index.md 4.2).
     pub fn embed(
+        &self,
+        input: &[String],
+        charge: &dyn Charge,
+        cancel: &Cancellation,
+    ) -> Result<Vec<Vec<f64>>, EmbedError> {
+        let mut vectors = self.request(input, charge, cancel)?;
+        for (text, vector) in input.iter().zip(vectors.iter_mut()) {
+            for _ in 0..ZERO_RETRIES {
+                if norm(vector) != 0.0 {
+                    break;
+                }
+                *vector = self
+                    .request(std::slice::from_ref(text), charge, cancel)?
+                    .remove(0);
+            }
+        }
+        vectors.into_iter().map(unit).collect()
+    }
+
+    /// One request: the vectors as returned, one finite, nonempty vector per text.
+    fn request(
         &self,
         input: &[String],
         charge: &dyn Charge,
@@ -231,7 +255,7 @@ impl Embedder {
         } else {
             result.get("embeddings").cloned().unwrap_or(Value::Null)
         };
-        normalize(&vectors, input.len())
+        checked(&vectors, input.len())
     }
 
     fn post(
@@ -316,8 +340,11 @@ fn openai_vectors(result: &Value, count: usize) -> Result<Value, EmbedError> {
     ))
 }
 
-/// `embedBatch`: one finite, nonempty vector per input, scaled to unit length.
-fn normalize(vectors: &Value, count: usize) -> Result<Vec<Vec<f64>>, EmbedError> {
+/// How many times a zero vector is asked for again alone.
+const ZERO_RETRIES: usize = 3;
+
+/// `embedBatch`: one finite, nonempty vector per input.
+fn checked(vectors: &Value, count: usize) -> Result<Vec<Vec<f64>>, EmbedError> {
     let Value::Array(vectors) = vectors else {
         return Err(EmbedError::plain(
             "Embedding provider returned the wrong number of vectors",
@@ -337,23 +364,29 @@ fn normalize(vectors: &Value, count: usize) -> Result<Vec<Vec<f64>>, EmbedError>
                 }
                 _ => None,
             };
-            let values = values
+            values
                 .filter(|values| values.iter().all(|value| value.is_finite()))
-                .ok_or_else(|| {
-                    EmbedError::plain("Embedding provider returned an invalid vector")
-                })?;
-            let norm = values
-                .iter()
-                .fold(0.0, |sum, value| sum + value * value)
-                .sqrt();
-            if !norm.is_finite() || norm == 0.0 {
-                return Err(EmbedError::plain(
-                    "Embedding provider returned an invalid vector norm",
-                ));
-            }
-            Ok(values.iter().map(|value| value / norm).collect())
+                .ok_or_else(|| EmbedError::plain("Embedding provider returned an invalid vector"))
         })
         .collect()
+}
+
+fn norm(values: &[f64]) -> f64 {
+    values
+        .iter()
+        .fold(0.0, |sum, value| sum + value * value)
+        .sqrt()
+}
+
+/// Scales a vector to unit length; a zero or overflowing norm is an error.
+fn unit(values: Vec<f64>) -> Result<Vec<f64>, EmbedError> {
+    let norm = norm(&values);
+    if !norm.is_finite() || norm == 0.0 {
+        return Err(EmbedError::plain(
+            "Embedding provider returned an invalid vector norm",
+        ));
+    }
+    Ok(values.iter().map(|value| value / norm).collect())
 }
 
 #[cfg(test)]
@@ -529,9 +562,76 @@ pub(crate) mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 
+    /// Ollama returns a zero vector now and then for a text in a batch; asked alone, it is right.
+    #[test]
+    fn asks_again_alone_for_a_zero_vector() {
+        let singles = Arc::new(Mutex::new(0));
+        let counted = singles.clone();
+        let (base, bodies) = serve(move |body| {
+            let input: Vec<&str> = body["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|text| text.as_str().unwrap())
+                .collect();
+            let vectors: Vec<[f64; 2]> = if input.len() > 1 {
+                input
+                    .iter()
+                    .map(|&text| {
+                        if text == "b" || text == "z" {
+                            [0.0, 0.0]
+                        } else {
+                            [3.0, 4.0]
+                        }
+                    })
+                    .collect()
+            } else if input[0] == "z" {
+                vec![[0.0, 0.0]]
+            } else {
+                let mut singles = counted.lock().unwrap();
+                *singles += 1;
+                vec![if *singles == 1 {
+                    [0.0, 0.0]
+                } else {
+                    [0.0, 2.0]
+                }]
+            };
+            (
+                200,
+                serde_json::json!({ "embeddings": vectors }).to_string(),
+            )
+        });
+        let embedder = Embedder::new(settings("ollama", &format!("{base}/api/embed")));
+        let cancel = Cancellation::default();
+        let vectors = embedder
+            .embed(&["a".into(), "b".into(), "c".into()], &Free, &cancel)
+            .unwrap();
+        assert_eq!(
+            vectors,
+            vec![vec![0.6, 0.8], vec![0.0, 1.0], vec![0.6, 0.8]]
+        );
+        let sent = bodies.lock().unwrap().clone();
+        assert_eq!(sent.len(), 3);
+        assert!(sent[1].contains("\"input\":[\"b\"]"));
+        bodies.lock().unwrap().clear();
+        let error = embedder
+            .embed(&["a".into(), "z".into()], &Free, &cancel)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            EmbedError::plain("Embedding provider returned an invalid vector norm")
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1 + ZERO_RETRIES);
+    }
+
     #[test]
     fn rejects_invalid_vectors() {
-        let check = |vectors: Value| normalize(&vectors, 1).unwrap_err().message;
+        let check = |vectors: Value| {
+            checked(&vectors, 1)
+                .and_then(|vectors| vectors.into_iter().map(unit).collect::<Result<Vec<_>, _>>())
+                .unwrap_err()
+                .message
+        };
         assert_eq!(
             check(serde_json::json!([])),
             "Embedding provider returned the wrong number of vectors"

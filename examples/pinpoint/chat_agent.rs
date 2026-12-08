@@ -1,8 +1,8 @@
 //! An agent that gives the tools to a model over its HTTP API: an example of `Agent`, shared
 //! by the examples. pinpoint-bench itself calls no model.
 //!
-//! Copied unchanged from `examples/common/chat_agent.rs` of pinpoint-bench 0.1.0 (MIT), whose
-//! examples are not part of the published library.
+//! Copied from `examples/common/chat_agent.rs` of pinpoint-bench 0.1.0 (MIT), whose examples
+//! are not part of the published library, with `--reasoning-summary` added (docs/eval.md 7.3).
 //!
 //! It speaks three APIs, chosen with `--provider`:
 //!
@@ -62,6 +62,9 @@ pub struct ChatAgent {
     key: String,
     /// The effort of a Claude model (`low`, `medium`, `high`, ...), or none to leave it out.
     effort: Option<String>,
+    /// Whether to ask the Responses API for a summary of the reasoning, kept as what the agent
+    /// said in the conversation of the results.
+    reasoning_summary: bool,
     http: ureq::Agent,
 }
 
@@ -75,7 +78,10 @@ pub const OPTIONS: &str = "  --provider anthropic|responses|openai
   --key-env NAME               the variable that holds the key (default: ANTHROPIC_API_KEY
                                or OPENAI_API_KEY)
   --effort LEVEL|none          the effort of a Claude model (default: medium), or the effort
-                               of reasoning with responses and openai (default: the model's)";
+                               of reasoning with responses and openai (default: the model's)
+  --reasoning-summary          keep a summary of the reasoning of each reply in the conversation
+                               of the results, with responses; the model reads the same
+                               conversation as without it";
 
 impl ChatAgent {
     /// Takes the options of the agent out of `args`, and leaves the rest.
@@ -91,6 +97,10 @@ impl ChatAgent {
         let base_url = take("--base-url")?;
         let key_env = take("--key-env")?;
         let effort = take("--effort")?;
+        let reasoning_summary = take_flag(args, "--reasoning-summary");
+        if reasoning_summary && provider != Provider::Responses {
+            return Err(usage("--reasoning-summary needs --provider responses"));
+        }
         let (default_url, url_env, default_key_env) = match provider {
             Provider::Anthropic => (
                 "https://api.anthropic.com",
@@ -131,6 +141,7 @@ impl ChatAgent {
             base_url: base_url.trim_end_matches('/').to_owned(),
             key,
             effort,
+            reasoning_summary,
             http,
         })
     }
@@ -199,10 +210,20 @@ impl Agent for ChatAgent {
         };
         AgentInfo {
             name: format!("chat-agent/{provider}"),
-            version: Some(match &self.effort {
-                Some(effort) => format!("{VERSION} effort={effort}"),
-                None => VERSION.into(),
-            }),
+            version: Some(
+                [
+                    Some(VERSION.to_owned()),
+                    self.effort
+                        .as_ref()
+                        .map(|effort| format!("effort={effort}")),
+                    self.reasoning_summary
+                        .then(|| "reasoning-summary".to_owned()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" "),
+            ),
             model: Some(self.model.clone()),
             applies_system_prompt: true,
         }
@@ -223,6 +244,11 @@ impl Agent for ChatAgent {
                 break;
             }
             let reply = chat.send(self)?;
+            if !reply.thinking.is_empty() {
+                conversation.push(Turn::Assistant {
+                    text: reply.thinking.clone(),
+                });
+            }
             if !reply.text.is_empty() {
                 conversation.push(Turn::Assistant {
                     text: reply.text.clone(),
@@ -277,6 +303,8 @@ struct Call {
 /// One reply of the model.
 struct Reply {
     text: String,
+    /// The summary of the reasoning, when it was asked for.
+    thinking: String,
     calls: Vec<Call>,
     usage: Usage,
     refused: bool,
@@ -354,6 +382,7 @@ impl Conversation for Messages {
         let usage = &answer["usage"];
         Ok(Reply {
             text,
+            thinking: String::new(),
             calls,
             usage: Usage {
                 input_tokens: number(&usage["input_tokens"])
@@ -453,6 +482,7 @@ impl Conversation for ChatCompletions {
         let cached = usage["prompt_tokens_details"]["cached_tokens"].as_u64();
         Ok(Reply {
             text,
+            thinking: String::new(),
             calls,
             usage: Usage {
                 input_tokens: number(&usage["prompt_tokens"]),
@@ -497,6 +527,13 @@ pub fn exit(result: Result<()>) -> std::process::ExitCode {
     }
 }
 
+/// Takes the flag `name` out of `args`, and whether it was there.
+pub fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
+    let before = args.len();
+    args.retain(|arg| arg != name);
+    args.len() != before
+}
+
 /// Takes `name` and its value out of `args`.
 pub fn take_option(args: &mut Vec<String>, name: &str) -> Result<Option<String>> {
     let Some(index) = args.iter().position(|arg| arg == name) else {
@@ -538,7 +575,10 @@ impl Responses {
             "include": ["reasoning.encrypted_content"],
         });
         if let Some(effort) = &agent.effort {
-            body["reasoning"] = json!({"effort": effort});
+            body["reasoning"]["effort"] = json!(effort);
+        }
+        if agent.reasoning_summary {
+            body["reasoning"]["summary"] = json!("detailed");
         }
         Self { body }
     }
@@ -556,9 +596,20 @@ impl Conversation for Responses {
         let mut text = String::new();
         let mut calls = Vec::new();
         let mut refused = false;
-        let output = answer["output"].as_array().cloned().unwrap_or_default();
-        for item in &output {
+        let mut output = answer["output"].as_array().cloned().unwrap_or_default();
+        let mut thinking = Vec::new();
+        for item in &mut output {
             match item["type"].as_str() {
+                // The summary is kept for the results and left out of what goes back, so the
+                // model reads the same conversation as without it.
+                Some("reasoning") => {
+                    for part in item["summary"].as_array().into_iter().flatten() {
+                        if let Some(summary) = part["text"].as_str() {
+                            thinking.push(summary.to_owned());
+                        }
+                    }
+                    item["summary"] = json!([]);
+                }
                 Some("message") => {
                     for part in item["content"].as_array().into_iter().flatten() {
                         match part["type"].as_str() {
@@ -581,11 +632,12 @@ impl Conversation for Responses {
                 _ => {}
             }
         }
-        // The whole output goes back as it is, reasoning included.
+        // The whole output goes back, the encrypted reasoning included.
         self.input().extend(output);
         let usage = &answer["usage"];
         Ok(Reply {
             text,
+            thinking: thinking.join("\n\n"),
             calls,
             usage: Usage {
                 input_tokens: number(&usage["input_tokens"]),
