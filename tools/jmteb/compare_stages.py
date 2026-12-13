@@ -1,4 +1,4 @@
-"""Paired diagnostics for single-positive MLDR rankings, grouped by source document."""
+"""Paired diagnostics for single-positive retrieval, grouped by source document."""
 import argparse
 from collections import Counter
 import json
@@ -48,7 +48,19 @@ def paired(groups, delta):
                 improved=sum(d > 0 for d in delta), worse=sum(d < 0 for d in delta))
 
 
-def reports(before, after):
+def rank_band(row):
+    """For a single relevant document, reciprocal rank identifies its position."""
+    score = row["scores"]["mrr@100"]
+    if score == 0:
+        return "outside100"
+    if not 0.01 <= score <= 1 or not math.isclose(1 / score, round(1 / score)):
+        raise ValueError("Expected a reciprocal rank in the top 100")
+    rank = round(1 / score)
+    return next(name for end, name in [(1, "first"), (3, "2-3"), (10, "4-10"),
+                                       (100, "11-100")] if rank <= end)
+
+
+def reports(before, after, *, bands=False):
     """Compare nest eval outputs by stable case ID, keeping document groups intact."""
     for field in ("dataset_id", "method_id", "split", "source_id"):
         if not before.get(field) or before[field] != after.get(field):
@@ -63,7 +75,13 @@ def reports(before, after):
         raise ValueError("Changed questions or groups")
     groups = [r["group"] or r["id"] for r in a.values()]
     delta = [b[i]["scores"]["ndcg@10"] - a[i]["scores"]["ndcg@10"] for i in a]
-    return dict(n=len(a), groups=len(set(groups)), **paired(groups, delta))
+    result = dict(n=len(a), groups=len(set(groups)), **paired(groups, delta))
+    if bands:
+        transitions = {}
+        for i in a:
+            transitions.setdefault(rank_band(a[i]), Counter())[rank_band(b[i])] += 1
+        result["rank_transitions"] = transitions
+    return result
 
 
 def compare(rows, vectors=None):
@@ -115,9 +133,13 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--vectors", type=Path)
     mode.add_argument("--after", type=Path, help="Compare two nest eval JSON reports")
+    parser.add_argument("--rank-bands", action="store_true",
+                        help="Show movements between rank bands for single-positive reports with MRR@100")
     args = parser.parse_args()
+    if args.rank_bands and not args.after:
+        parser.error("--rank-bands requires --after")
     if args.after:
         print(json.dumps(reports(*(json.loads(p.read_text("utf8"))["data"]
-                                   for p in (args.rows, args.after)))))
+                                   for p in (args.rows, args.after)), bands=args.rank_bands)))
     else:
         print(json.dumps(compare(read(args.rows), read(args.vectors) if args.vectors else None)))

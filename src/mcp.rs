@@ -43,8 +43,8 @@ pub trait McpHost: Send + Sync {
     fn code_tools(&self) -> bool {
         false
     }
-    fn code_ranges(&self) -> usize {
-        0
+    fn verify_code_ranges(&self) -> bool {
+        false
     }
     /// Optional default padding for short code refs. Explicit around wins.
     fn read_radius(&self) -> Option<usize> {
@@ -569,7 +569,7 @@ impl McpServer {
             lines,
             around,
             budget,
-            host.code_tools() && host.code_ranges() > 0,
+            host.code_tools() && host.verify_code_ranges(),
         )
     }
 }
@@ -603,7 +603,7 @@ impl McpServer {
             .as_deref()
             .map_or(String::new(), |about| format!(" {about}"));
         let code = self.host.as_ref().is_some_and(|host| host.code_tools());
-        let guidance = if code && self.host.as_ref().is_some_and(|h| h.code_ranges() > 0) {
+        let guidance = if code && self.host.as_ref().is_some_and(|h| h.verify_code_ranges()) {
             " Check candidate ranges with knowledge.read. Give exact line ranges for each relevant definition and affected call site, even when naming a symbol."
         } else {
             ""

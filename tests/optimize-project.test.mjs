@@ -280,6 +280,40 @@ test('code ranges show separate numbered calls and check requested lines', async
   }
 });
 
+test('range display, padding and read verification can be isolated', async t => {
+  const {cwd, run} = await project(t);
+  const docs = join(cwd, 'docs');
+  await mkdir(docs);
+  await writeFile(join(docs, 'caller.rs'), 'fn example() {\n  calculateTotal();\n}\n');
+  run('init', 'mcp', '.', '--source', docs, '--no-embedding', '--no-ocr', '--code');
+  const file = join(cwd, 'KnowledgeNestfile.yaml');
+  const base = await readFile(file, 'utf8');
+  run('build');
+  for (const [options, range, verify] of [
+    [[], null, false],
+    [['verify_code_ranges: true'], null, true],
+    [['code_ranges: 1', 'verify_code_ranges: false'], '#L1-3', false],
+    [['code_ranges: 1', 'code_range_radius: 0'], '#L2', true],
+  ]) {
+    await writeFile(file, base.replace('budget_chars:', [...options, 'budget_chars:'].join('\n        ')));
+    const client = new Client({name: 'range-options', version: '1'});
+    try {
+      await client.connect(new StdioClientTransport({
+        command: process.execPath, args: [join(root, 'tools/rag/cli.mjs'), 'serve', '--project', cwd],
+      }));
+      const call = async (name, args) => (await client.callTool({name, arguments: args})).content[0].text;
+      const hits = await call('knowledge.search', {query: 'calculateTotal'});
+      assert.equal(hits.match(/call\? (#L[\d-]+)/)?.[1] ?? null, range);
+      const read = await call('knowledge.read', {ref: 'docs:caller.rs#L2-2'});
+      assert.equal(read.includes('Checked L2-2'), verify);
+      const search = (await client.listTools()).tools.find(tool => tool.name === 'knowledge.search');
+      assert.equal(search.description.includes('Check candidate ranges'), verify);
+    } finally {
+      await client.close();
+    }
+  }
+});
+
 test('optimize checks dev diagnostics and ranks by displayed and answered evidence', async t => {
   const {cwd, run} = await project(t);
   run('init', 'rag', '.', '--no-llm', '--no-embedding');

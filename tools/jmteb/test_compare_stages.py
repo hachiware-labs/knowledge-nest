@@ -1,9 +1,23 @@
 import unittest
 
-from compare_stages import blend, compare, metrics, reports
+from compare_stages import blend, compare, metrics, rank_band, reports
 
 
 class StageTests(unittest.TestCase):
+    def test_rank_bands_and_case_pairing(self):
+        def row(i, rank):
+            return dict(id=i, group="doc", scores={"mrr@100": 1 / rank if rank else 0,
+                                                    "ndcg@10": int(rank == 1)})
+        self.assertEqual([rank_band(row(0, n)) for n in [1, 2, 3, 4, 10, 11, 100, 0]],
+                         ["first", "2-3", "2-3", "4-10", "4-10", "11-100", "11-100", "outside100"])
+        a = dict(dataset_id="set", source_id="src", method_id="m", split="test",
+                 rows=[row(1, 2), row(2, 1)])
+        b = dict(a, rows=[row(2, 4), row(1, 1)])
+        self.assertEqual(reports(a, b, bands=True)["rank_transitions"],
+                         {"2-3": {"first": 1}, "first": {"4-10": 1}})
+        with self.assertRaises(ValueError):
+            rank_band(row(1, 101))
+
     def test_blend_retains_tail_and_breaks_ties_by_retrieval_rank(self):
         ids = ["a", "b", "c"]
         self.assertEqual(blend(ids, [0, 1], 50), ids)

@@ -782,14 +782,18 @@ impl McpHost for Serving {
         crate::code_tools::grep(&view, arguments, cancel)
     }
 
-    fn code_ranges(&self) -> usize {
+    fn verify_code_ranges(&self) -> bool {
         crate::index_stage::items(Some(&self.request.search))
             .iter()
-            .find_map(|m| match field(field(m, "with")?, "code_ranges") {
-                Some(ConfigValue::Number(n)) => Some(*n as usize),
-                _ => None,
+            .any(|m| {
+                let Some(args) = field(m, "with") else {
+                    return false;
+                };
+                match field(args, "verify_code_ranges") {
+                    Some(ConfigValue::Bool(enabled)) => *enabled,
+                    _ => matches!(field(args, "code_ranges"), Some(ConfigValue::Number(_))),
+                }
             })
-            .unwrap_or(0)
     }
 
     fn read_radius(&self) -> Option<usize> {
@@ -810,7 +814,18 @@ impl McpHost for Serving {
     fn code_search(&self, arguments: &Value, cancel: &Cancellation) -> Result<String, String> {
         let view = self.code_view(cancel).map_err(|error| error.message)?;
         let mut request = crate::code_tools::SearchRequest::new(&view, arguments)?;
-        request.code_ranges = self.code_ranges();
+        for module in crate::index_stage::items(Some(&self.request.search)) {
+            let Some(args) = field(module, "with") else {
+                continue;
+            };
+            if let Some(ConfigValue::Number(n)) = field(args, "code_ranges") {
+                request.code_ranges = *n as usize;
+                if let Some(ConfigValue::Number(radius)) = field(args, "code_range_radius") {
+                    request.code_range_radius = *radius as u32;
+                }
+                break;
+            }
+        }
         request.focus_code = request.code_ranges > 0
             || self.read_radius().is_some()
             || crate::index_stage::items(Some(&self.request.search))

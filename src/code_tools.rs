@@ -669,6 +669,7 @@ const LIGHT_WORDS: [&str; 24] = [
 pub(crate) struct SearchRequest {
     pub focus_code: bool,
     pub code_ranges: usize,
+    pub code_range_radius: u32,
     pub query: String,
     pub path: String,
     /// The files to search, or `None` for all of them.
@@ -707,6 +708,7 @@ impl SearchRequest {
         Ok(Self {
             focus_code: false,
             code_ranges: 0,
+            code_range_radius: 1,
             query,
             path,
             files,
@@ -1001,7 +1003,13 @@ pub(crate) fn places(view: &View, request: &SearchRequest, found: &Value) -> Str
                 ));
             }
             if request.code_ranges > 0 {
-                let spans = sites(&file.content, place.lines, &words, request.code_ranges, 1);
+                let spans = sites(
+                    &file.content,
+                    place.lines,
+                    &words,
+                    request.code_ranges,
+                    request.code_range_radius,
+                );
                 if !spans.is_empty() {
                     for span in spans {
                         let n = scored_lines(&file.content, span, &words, true)[0].1;

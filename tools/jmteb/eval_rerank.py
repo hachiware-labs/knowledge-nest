@@ -4,6 +4,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 
@@ -11,10 +12,17 @@ from compare_mldr import load_scorer, SMALL_WEIGHTS
 
 
 def evaluate(args):
+    if not 2 <= args.candidates <= 100 or not 0 <= args.percent <= 100:
+        raise ValueError("Expected 2–100 candidates and 0–100 original percent")
     score = load_scorer(args.small, SMALL_WEIGHTS)
     score("検索", ["検索文書"])
 
     class Handler(BaseHTTPRequestHandler):
+        count = 0
+
+        def log_message(self, *args):
+            pass
+
         def do_POST(self):
             if self.path != "/rerank":
                 self.send_error(404)
@@ -27,6 +35,9 @@ def evaluate(args):
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+            Handler.count += 1
+            if Handler.count == 1 or Handler.count % 100 == 0:
+                print(f"Reranked {Handler.count} queries", file=sys.stderr, flush=True)
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server, TemporaryDirectory() as tmp:
         config = args.config.read_text("utf8")
@@ -38,7 +49,7 @@ def evaluate(args):
       with:
         url: http://127.0.0.1:{server.server_port}/rerank
         format: tei
-        candidates: 20
+        candidates: {args.candidates}
         max_chars: 180
         match_window: true
         original_percent: {args.percent}
@@ -46,8 +57,9 @@ def evaluate(args):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            build = ["--build", args.build] if args.build else []
             subprocess.run(["node", "tools/rag/cli.mjs", "eval", "--project", args.project,
-                            "--config", path, "--split", args.split, "--json"], check=True)
+                            "--config", path, *build, "--split", args.split, "--json"], check=True)
         finally:
             server.shutdown()
             thread.join()
@@ -59,4 +71,6 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("--split", choices=["dev", "test"], default="dev")
     parser.add_argument("--percent", type=int, default=50)
+    parser.add_argument("--candidates", type=int, default=20)
+    parser.add_argument("--build", help="Pin the same index build as the baseline")
     evaluate(parser.parse_args())

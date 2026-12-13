@@ -180,6 +180,8 @@ const contextArgs = {
   include_headings: z.boolean().default(true),
   focus_code: z.boolean().optional(),
   code_ranges: z.number().int().min(1).max(6).optional(),
+  verify_code_ranges: z.boolean().optional(),
+  code_range_radius: z.number().int().min(0).max(3).optional(),
   expand_lines: z.number().int().min(0).max(1000).optional(),
   expand_section_chars: z.number().int().min(1).max(1000000).optional(),
 };

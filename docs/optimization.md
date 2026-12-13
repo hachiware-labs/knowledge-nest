@@ -185,6 +185,16 @@ nest optimize dictionary candidates.yaml --output selected.yaml --name vocabular
 
 `knowledge.read` の `refs` に、例えば `["docs:src/a.rs#L10-12", "docs:src/a.rs#L80-82"]` を渡す。各範囲について末尾がファイル内にあるか、文字数制限で指定行が抜けていないかを表示する。`Checked` は指定範囲を表示できたことを示す。回答の正しさを保証したり、モデルの提出内容を変更したりはしない。
 
+表示量と読み取り時の照合を別々に試すには、`context.assemble` の既存の `with` に次の設定を加える。
+
+| 試したいこと | 追加する設定 |
+| --- | --- |
+| 従来の検索表示のまま、読み取り範囲を照合する | `verify_code_ranges: true` のみ |
+| 行範囲の表示だけを試す | `code_ranges: 3` と `verify_code_ranges: false` |
+| 一致行だけを最大3か所示し、読み取り範囲を照合する | `code_ranges: 3` と `code_range_radius: 0` |
+
+`code_range_radius` は一致行の前後に表示する行数（0〜3、既定1）。`code_ranges` がある場合にだけ使う。`verify_code_ranges` は読み取り結果の照合と、検索ツールの説明に加える照合手順をまとめて切り替える。省略すると `code_ranges` を設定した場合にだけ有効になる。[固定再生の比較](eval.md#1216-行範囲の表示量と照合の比較2026-12-13)では照合だけを有効にすると出力の増加を抑えられた。
+
 [最適化の例](../benches/retrieval/optimize-code-ranges.yaml)では、既存のコードプロジェクトに、比較元の検索設定を持つ `calls.yaml` と dev の評価データ `places` を用意する。通常の検索評価に、事前に採点した Knowledge-Nest 単独の実行結果を `measure.code.pinpoint: dev-runs.json` で追加する。最適化中にモデルの呼び出しは発生しない。
 
 プロジェクトから見た `dev-runs.json` の例を示す。各パスはこの JSON の場所を基準にする。各結果フォルダーには `run.json`、`tasks.jsonl`、`diagnostics.jsonl` が必要。設定とログの対応は実行者が記録する。実行ログだけから設定を復元することはできない。

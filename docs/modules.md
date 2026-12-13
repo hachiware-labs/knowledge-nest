@@ -396,7 +396,7 @@ hannoy の HNSW 索引から候補を取得します。
 
 ### context.assemble
 
-文字数の予算内で出典の抜粋を組み立てます。`expand_section_chars` を書くと、各候補を、それがある節の全体（上の見出しから、同じか上の階層の次の見出しの前まで）に広げます。節がその文字数を超えるときは広げません。`expand_lines` を書くと、節に広げなかった候補を前後の行まで広げます。どちらも文脈だけを広げ、検索結果の範囲は変えません。`focus_code: true` はコード MCP の検索表示で識別子の完全一致と別の質問語を含む行を優先します。`code_ranges: 3` でコード MCP は各候補に最大3か所の重ならない行範囲を示し、読み取り時に指定範囲を照合します（1〜6）。
+文字数の予算内で出典の抜粋を組み立てます。`expand_section_chars` を書くと、各候補を、それがある節の全体（上の見出しから、同じか上の階層の次の見出しの前まで）に広げます。節がその文字数を超えるときは広げません。`expand_lines` を書くと、節に広げなかった候補を前後の行まで広げます。どちらも文脈だけを広げ、検索結果の範囲は変えません。`focus_code: true` はコード MCP の検索表示で識別子の完全一致と別の質問語を含む行を優先します。`code_ranges: 3` でコード MCP は各候補に最大3か所の重ならない行範囲を示し、読み取り時に指定範囲を照合します（1〜6）。`code_range_radius` で一致行の前後に出す行数（0〜3、既定1）を、`verify_code_ranges` で読み取り範囲の照合の有無を指定できます。照合の既定値は `code_ranges` 指定時だけ有効です。
 
 | 引数 | 型 | 既定値 | 範囲・候補 |
 | --- | --- | --- | --- |
@@ -408,6 +408,8 @@ hannoy の HNSW 索引から候補を取得します。
 | `include_headings` | 真偽値 | `true` | — |
 | `focus_code` | 真偽値 | 省略可 | — |
 | `code_ranges` | 整数 | 省略可 | 1〜6 |
+| `verify_code_ranges` | 真偽値 | 省略可 | — |
+| `code_range_radius` | 整数 | 省略可 | 0〜3 |
 | `expand_lines` | 整数 | 省略可 | 0〜1000 |
 | `expand_section_chars` | 整数 | 省略可 | 1〜1000000 |
 
@@ -490,6 +492,8 @@ hannoy の HNSW 索引から候補を取得します。
 | `include_headings` | 真偽値 | `true` | — |
 | `focus_code` | 真偽値 | 省略可 | — |
 | `code_ranges` | 整数 | 省略可 | 1〜6 |
+| `verify_code_ranges` | 真偽値 | 省略可 | — |
+| `code_range_radius` | 整数 | 省略可 | 0〜3 |
 | `expand_lines` | 整数 | 省略可 | 0〜1000 |
 | `expand_section_chars` | 整数 | 省略可 | 1〜1000000 |
 | `radius` | 整数 | `4` | 0〜100 |
@@ -508,6 +512,8 @@ hannoy の HNSW 索引から候補を取得します。
 | `include_headings` | 真偽値 | `true` | — |
 | `focus_code` | 真偽値 | 省略可 | — |
 | `code_ranges` | 整数 | 省略可 | 1〜6 |
+| `verify_code_ranges` | 真偽値 | 省略可 | — |
+| `code_range_radius` | 整数 | 省略可 | 0〜3 |
 | `expand_lines` | 整数 | 省略可 | 0〜1000 |
 | `expand_section_chars` | 整数 | 省略可 | 1〜1000000 |
 | `min_percent` | 整数 | `50` | 1〜100 |

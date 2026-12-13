@@ -270,6 +270,12 @@ fn context_args(extra: Vec<Arg>) -> Vec<Arg> {
             Kind::Int { min: 1, max: 6 },
             Presence::Optional,
         ),
+        arg("verify_code_ranges", Kind::Bool, Presence::Optional),
+        arg(
+            "code_range_radius",
+            Kind::Int { min: 0, max: 3 },
+            Presence::Optional,
+        ),
         arg(
             "expand_lines",
             Kind::Int { min: 0, max: 1000 },

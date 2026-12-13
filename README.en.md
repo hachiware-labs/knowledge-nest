@@ -2,13 +2,13 @@
 
 [日本語](README.md)
 
-**Turn the documents you have into knowledge an AI can use and cite. A few commands, and no programming.**
+**Knowledge-Nest makes it easy to turn a wide range of datasets into knowledge AI can use through retrieval-augmented generation (RAG).**
 
-Hand Knowledge-Nest a folder of documents (Markdown, PDF, Word, Excel, web pages ...) and it puts them in a form an AI can use. Your documents and index stay in a folder on your machine, and answers and pages always carry their sources.
+For example, AI can search PDF manuals, support records in Excel, or technical notes in Markdown and cite the sources in its answers. Point Knowledge-Nest at a folder and run a few commands. No programming required.
 
 ## One tool, four kinds of document database
 
-You would usually pick and combine a vector database, a RAG framework, a wiki tool and a notes app. Knowledge-Nest makes all four from the same folder of documents, on its own.
+Choose how to use each dataset with Knowledge-Nest. You can build search for agents, an API that answers questions with sources, a team Wiki, or personal notes.
 
 ```text
                                          ┌─ MCP    search that agents query
@@ -25,7 +25,7 @@ Folder of documents ──→ Knowledge-Nest ──┼─ RAG    answers with so
 | Organize the documents and notes of my own work by project | **PARA**: notes that organize your own work | Needed to write | [PARA guide](docs/start-para.en.md) |
 
 - **One thing to learn.** One install, and one way to start: `nest init <form>`. Loading documents, citing sources, the configuration file (`KnowledgeNestfile.yaml`) and serving with `nest serve` are the same for every form.
-- **Grow from the same documents as needs change.** Start with search, then add the answer API or a Wiki from the same folder of documents later, with nothing to rebuild or migrate.
+- **Add features as you need them.** Start with search, then add an API that answers questions with sources or a Wiki.
 - **Agents can reach every form.** All four are served over MCP, so agents such as Claude use the documents themselves and the knowledge an AI wrote from them in the same way.
 - **Stays on your machine.** Documents and indexes are kept in the project folder. The only thing sent out is the text needed for a model you set up yourself.
 
@@ -169,6 +169,37 @@ MCP and RAG are built from modules listed by stage: loading, chunking, index, se
 - **Want a new module? Go ahead.** Define it in the registry in `src/registry.rs`. Knowledge-Nest is MIT licensed, the steps are in [Contributing](CONTRIBUTING.md), and pull requests are welcome.
 
 How to measure and optimize search is in [Improve search by numbers](docs/guide.en.md).
+
+## Benchmarks and published reference scores
+
+We focus on long documents (MLDR), government FAQs (JaGovFaqs), and locating code changes (pinpoint-bench). The [detailed report](docs/rag-optimization-survey.md#jmteb-の補足結果) covers four additional paper retrieval tasks and the evaluation status of Mintaka.
+
+### Document retrieval · JMTEB
+
+We measured how highly the correct document ranked in the top 10 on the Japanese test splits. Higher nDCG@10 is better, with 1 as the maximum.
+
+| Retrieval method | MLDR (10,000 documents, 200 queries) | JaGovFaqs (22,794 documents, 2,048 queries) |
+| --- | ---: | ---: |
+| Character bigram BM25 (published) | 0.642 | 0.607 |
+| BGE-M3 (published) | 0.513 | 0.707 |
+| Ruri v3 310M (published) | 0.43662 | 0.77257 |
+| **Knowledge-Nest (tuned per task)** | **0.69450** | **0.75425** |
+
+The [jmteb-rust reference scores](https://github.com/hachiware-labs/jmteb-rust#参考スコア) cover the same tasks and splits. Knowledge-Nest combined multiple queries with BM25F and reranking for [long documents](docs/eval.md#1213-追加の検索モジュール8種類を比較する2026-12-13), and multiple queries with Ruri vector search for [government FAQs](docs/eval.md#1212-p0-の失敗分析と-p1-の効果測定2026-12-13). We explored several configurations. These scores measure retrieval only. We did not evaluate generated answers.
+
+### Code search · pinpoint-bench
+
+We ran all 10 `core:smoke` tasks three times each with `gpt-6-luna`. **Hunks hit** measures the share of correct change locations in the final answer. **Hunks reached** measures the share shown to the model by its tools.
+
+| Search tools | Hunks hit ↑ | Hunks reached ↑ | Median tool output (tokens) ↓ |
+| --- | ---: | ---: | ---: |
+| file-search ([published](https://github.com/hachiware-labs/pinpoint-bench/blob/main/docs/manual.md#7-参考の評価結果)) | 68.3% | 93.6% | 15,454.5 |
+| file-search (local rerun) | 74.31% | 93.43% | 13,760 |
+| Knowledge-Nest alone | 66.41% | 92.42% | 12,714 |
+| Knowledge-Nest alone with line ranges and read checks | 68.50% | 88.71% | 12,533 |
+| Both file-search and Knowledge-Nest available | 72.00% | 88.14% | 11,824 |
+
+The [line range configuration](docs/eval.md#1215-コードの行範囲と回答への反映2026-12-13) scored close to the published hit rate and below [our file-search rerun](docs/eval.md#1214-pinpoint-bench-の最終回答を再測定2026-12-13). When both tools were available, the agent used both in only one of 30 runs. The table includes one task used for tuning. The linked reports show the other nine tasks separately.
 
 ## Install
 
