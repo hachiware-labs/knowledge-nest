@@ -683,6 +683,23 @@ pub fn dictionary_misses(
     request: &MissesRequest,
     cancel: &Cancellation,
 ) -> Result<ConfigValue, StageError> {
+    collect_misses(database, request, cancel, false)
+}
+
+pub(crate) fn retrieval_failures(
+    database: &KnowledgeBase,
+    request: &MissesRequest,
+    cancel: &Cancellation,
+) -> Result<ConfigValue, StageError> {
+    collect_misses(database, request, cancel, true)
+}
+
+fn collect_misses(
+    database: &KnowledgeBase,
+    request: &MissesRequest,
+    cancel: &Cancellation,
+    extraction: bool,
+) -> Result<ConfigValue, StageError> {
     let connection = open_state(&request.state, true)?;
     let map_id = js_string(request.report.get("evidence_map_id"));
     let map: Option<String> = connection
@@ -714,7 +731,27 @@ pub fn dictionary_misses(
     let primary = primary_recall(&score_names);
     let mut documents: HashMap<(String, bool), Option<Document>> = HashMap::new();
     let mut found = Vec::new();
-    for result in items(request.report.get("rows")) {
+    let mut rows: Vec<_> = items(request.report.get("rows")).iter().collect();
+    if extraction {
+        // Prefer questions with more lexical context over very short fragments.
+        rows.sort_by_cached_key(|row| {
+            std::cmp::Reverse(
+                cases
+                    .get(&js_json(row.get("id")).unwrap_or_default())
+                    .and_then(|item| string_field(item, "question"))
+                    .unwrap_or_default()
+                    .chars()
+                    .take(300)
+                    .filter(|c| c.is_alphanumeric())
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+            )
+        });
+    }
+    for result in rows {
+        if extraction && found.len() >= 12 {
+            break;
+        }
         let score = result.get("scores").and_then(|scores| scores.get(&primary));
         if matches!(score, Some(ConfigValue::Number(value)) if *value == 1.0) {
             continue;
@@ -724,13 +761,58 @@ pub fn dictionary_misses(
             .copied()
             .ok_or_else(|| StageError::plain("The report has a case the evaluation data lacks."))?;
         let question = item.get("question").cloned();
-        for (index, evidence) in items(item.get("evidence")).iter().enumerate() {
+        let evidence_items = items(item.get("evidence"));
+        // Rotate the first excerpt when multiple questions share the same gold spans.
+        let offset = if extraction { found.len() } else { 0 };
+        for i in 0..evidence_items.len() {
+            let index = (i + offset) % evidence_items.len();
+            let evidence = &evidence_items[index];
             cancel.check().map_err(|_| StageError::aborted())?;
             let saved = result
                 .get("evidence")
                 .and_then(|list| items(Some(list)).get(index));
             if saved.is_some_and(|saved| truthy(saved.get("recovered"))) {
                 continue;
+            }
+            if extraction {
+                if !matches!(
+                    saved.and_then(|s| s.get("in_results")),
+                    Some(ConfigValue::Bool(false))
+                ) || saved.is_some_and(|s| truthy(s.get("reason")))
+                {
+                    continue;
+                }
+                let doc = string_field(evidence, "doc").unwrap_or_default();
+                let Some(document) = read(&mut documents, database, doc, false, cancel)? else {
+                    continue;
+                };
+                let excerpt = if evidence.get("quote").is_none() {
+                    document.content.as_str()
+                } else {
+                    let Some(range) = saved
+                        .and_then(|s| string_field(s, "position_key"))
+                        .and_then(|key| positions.get(key))
+                        .and_then(|p| p.get("range"))
+                    else {
+                        continue;
+                    };
+                    let Some(slice) = document.content.get(
+                        js_number_of(range.get("start")) as usize
+                            ..js_number_of(range.get("end")) as usize,
+                    ) else {
+                        continue;
+                    };
+                    slice
+                };
+                let q = string_field(item, "question").unwrap_or_default();
+                if q.trim().is_empty() || excerpt.trim().is_empty() {
+                    continue;
+                }
+                found.push(crate::index_stage::object(vec![
+                    ("question", text(&q.chars().take(300).collect::<String>())),
+                    ("text", text(&excerpt.chars().take(700).collect::<String>())),
+                ]));
+                break;
             }
             let mut finding = Vec::new();
             assign(&mut finding, "case_id", item.get("id").cloned());

@@ -1,6 +1,7 @@
 //! Local, single-tenant knowledge indexing and evidence retrieval.
 
 pub mod assess;
+mod canonical;
 pub mod chunk;
 pub mod config_check;
 pub mod config_value;
@@ -20,6 +21,7 @@ mod legacy_delete;
 mod markdown;
 mod model;
 mod node_path;
+pub mod measure;
 pub mod optimize;
 pub mod pipeline;
 mod plans;
@@ -56,6 +58,8 @@ mod cli_extract;
 mod cli_models;
 #[cfg(all(feature = "node", not(test)))]
 mod cli_project;
+#[cfg(all(feature = "node", not(test)))]
+mod cli_optimize;
 #[cfg(all(feature = "node", not(test)))]
 mod cli_run;
 #[cfg(all(feature = "node", not(test)))]

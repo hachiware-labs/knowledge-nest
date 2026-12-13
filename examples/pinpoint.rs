@@ -39,7 +39,7 @@ use rejudge::{Judges, rejudge_folder};
 use serde_json::{Value, json};
 
 /// The version of this tool, for `run.json`. It changes with what the tool does around serve.
-const VERSION: &str = "10";
+const VERSION: &str = "11";
 
 /// The prefix of the folders of the projects, checked before one is removed.
 const PROJECT_PREFIX: &str = "task-";
@@ -50,12 +50,15 @@ usage: pinpoint [SET] [OUTPUT] [options]
   SET                          the task set (default: core:smoke), or a task file as
                                file:<path>
   OUTPUT                       the folder of the results (default: target/bench/pinpoint)
+  --nest-only                  solve only with Knowledge-Nest (no baseline or tool set)
   --runs N                     solves of each task (default: 1)
   --config FILE                a KnowledgeNestfile.yaml for the projects, in place of the one
                                `nest init mcp` writes; ${REPO} in it is the repository
   --nest FILE                  the nest CLI: a .mjs file run with node, or an executable
                                (default: tools/rag/cli.mjs of this checkout)
   --add-core                   install the task sets of core that are missing first
+  --diagnose TRANSCRIPTS       print per-hunk reach and submission diagnostics as JSONL
+                               for saved, within-budget runs (including replay)
   --rejudge                    score the results in OUTPUT again, without solving (docs/eval.md
                                7.3); no model is called
   --replay FROM                send the calls of the Knowledge-Nest tools in the results in
@@ -108,6 +111,13 @@ fn run() -> Result<()> {
         println!("{HELP}\n{OPTIONS}");
         return Ok(());
     }
+    if let Some(path) = take_option(&mut args, "--diagnose")? {
+        let set = args.first().map(String::as_str).unwrap_or("core:smoke");
+        let tasks = task_source(set)?.tasks()?;
+        let mut judges = Judges::new(tasks, Repos::new(&cache_dir(None)?));
+        judges.diagnose(Path::new(&path))?;
+        return Ok(());
+    }
     let again = match args.iter().position(|arg| arg == "--rejudge") {
         Some(index) => {
             args.remove(index);
@@ -128,6 +138,8 @@ fn run() -> Result<()> {
         println!("Scored the results in {} again.", output.display());
         return Ok(());
     }
+    let nest_only = args.iter().any(|a| a == "--nest-only");
+    args.retain(|a| a != "--nest-only");
     let replay_from = take_option(&mut args, "--replay")?.map(PathBuf::from);
     let agent = match replay_from {
         Some(_) => None,
@@ -179,7 +191,13 @@ fn run() -> Result<()> {
     if let Some(from) = replay_from {
         let tasks = task_source(&set)?.tasks()?;
         let mut judges = Judges::new(tasks, Repos::new(&cache_dir(None)?));
-        let markdown = replay::replay(&from, &TOOLS[1..], &output, &mut judges, NestTool::open)?;
+        let markdown = replay::replay(
+            &from,
+            if nest_only { &TOOLS[1..2] } else { &TOOLS[1..] },
+            &output,
+            &mut judges,
+            NestTool::open,
+        )?;
         std::fs::create_dir_all(&output)?;
         std::fs::write(output.join("replay.md"), &markdown)?;
         println!("{markdown}");
@@ -200,12 +218,16 @@ fn run() -> Result<()> {
     }
 
     let tasks = task_source(&set)?.tasks()?;
-    let mut report = Runner::new()
-        .boxed_source(task_source(&set)?)
-        // The first tool is what the others are compared with.
-        .tool_versioned("file-search", FILE_SEARCH_VERSION, FileSearch::open)
-        .tool_versioned("knowledge-nest", VERSION, NestTool::open)
-        .tool_set(TOOLS[2], [TOOLS[0], TOOLS[1]])
+    let runner = Runner::new().boxed_source(task_source(&set)?);
+    let runner = if nest_only {
+        runner.tool_versioned("knowledge-nest", VERSION, NestTool::open)
+    } else {
+        runner
+            .tool_versioned("file-search", FILE_SEARCH_VERSION, FileSearch::open)
+            .tool_versioned("knowledge-nest", VERSION, NestTool::open)
+            .tool_set(TOOLS[2], [TOOLS[0], TOOLS[1]])
+    };
+    let mut report = runner
         .agent(agent.expect("an agent unless replaying"))
         .runs(runs)
         .progress(true)

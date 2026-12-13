@@ -328,9 +328,19 @@ pub struct Checked {
 
 /// `validateRag(config, file, line)` in Rust (spec 26.8).
 pub fn validate_rag(config: &ConfigValue, file: &str, lines: &[(Vec<String>, usize)]) -> Checked {
+    validate_rag_at(config, file, lines, &node_path::dirname(file))
+}
+
+fn validate_rag_at(
+    config: &ConfigValue,
+    file: &str,
+    lines: &[(Vec<String>, usize)],
+    root: &str,
+) -> Checked {
     use crate::config_check::{Environment, FileDiagnostic, Lines, Report};
     let lines = Lines::new(lines.to_vec());
     let mut report = Report::new(&lines);
+    report.dictionary_root = Some(root.to_owned());
     let tools = tool_catalog();
     let environment = Environment {
         file,
@@ -474,7 +484,9 @@ fn wiki_args(name: &str, value: &ConfigValue) -> Option<ConfigValue> {
         // How an ingest changes the pages that exist: optional, with a default by the model.
         // How web pages are taken, in which browser, how far they are scrolled, and whether
         // the pages that posts of X refer to are taken too: optional.
-        if ["update", "fetch", "browser", "scroll", "follow"].contains(&field) && get(field).is_none() {
+        if ["update", "fetch", "browser", "scroll", "follow"].contains(&field)
+            && get(field).is_none()
+        {
             continue;
         }
         let value = get(field)?;
@@ -1109,7 +1121,7 @@ pub fn load_project(
         _ => effective.clone(),
     };
     let checked = if is_search_project(&kind) {
-        validate_rag(&run, &file, &parsed.lines)
+        validate_rag_at(&run, &file, &parsed.lines, &root)
     } else {
         validate_wiki(&run, &file, &parsed)
     };

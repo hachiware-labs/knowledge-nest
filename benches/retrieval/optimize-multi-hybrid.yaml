@@ -1,0 +1,23 @@
+# Requires the ruri model and index.vector from hybrid.yaml.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: ranking
+      options:
+        multi:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: both, terms: 5, max_queries: 4 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 1, long_query: trim }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        hybrid:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: both, terms: 5, max_queries: 4 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 1, long_query: trim }
+            - retrieval.vector: { model: ruri, query_prefix: "検索クエリ: ", top_k: 100, weight: [0.25, 2] }
+            - fusion.document: { k: [1, 10] }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.mrr@10

@@ -104,6 +104,7 @@ pub fn open_native(
             bigrams: keyword_bigrams.unwrap_or(false),
             japanese: keyword_japanese.is_some(),
             code: false,
+            canonicalize: None,
             user_dictionary: keyword_japanese
                 .as_ref()
                 .and_then(|options| options.user_dictionary.as_deref())

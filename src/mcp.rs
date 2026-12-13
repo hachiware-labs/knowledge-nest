@@ -43,6 +43,13 @@ pub trait McpHost: Send + Sync {
     fn code_tools(&self) -> bool {
         false
     }
+    fn code_ranges(&self) -> usize {
+        0
+    }
+    /// Optional default padding for short code refs. Explicit around wins.
+    fn read_radius(&self) -> Option<usize> {
+        None
+    }
     /// Runs `knowledge.tree` and returns its text, or the error message.
     fn tree(&self, _arguments: &Value, _cancel: &Cancellation) -> Result<String, String> {
         Err("Tool knowledge.tree not found".into())
@@ -515,7 +522,7 @@ impl McpServer {
         &self,
         host: &dyn McpHost,
         text: &str,
-        around: usize,
+        around: Option<usize>,
         budget: usize,
         cancel: &Cancellation,
     ) -> Result<String, String> {
@@ -533,7 +540,37 @@ impl McpServer {
                 document.source_id, document.object_id
             ));
         };
-        read_lines(&document, &read.content, lines, around, budget)
+        let around = around.unwrap_or_else(|| {
+            let Some((start, end)) = lines else {
+                return 0;
+            };
+            let Some(radius) = host.read_radius() else {
+                return 0;
+            };
+            let pad = radius.saturating_sub(end.saturating_sub(start) / 2);
+            if pad == 0 {
+                return 0;
+            }
+            // Automatic padding must never crowd the requested lines out of the budget.
+            let first = start.saturating_sub(pad + 1);
+            let width = end.saturating_add(pad).to_string().len();
+            let required = read
+                .content
+                .lines()
+                .skip(first)
+                .take(end.saturating_sub(first))
+                .map(|line| width + 3 + line.chars().count())
+                .sum::<usize>();
+            if required <= budget { pad } else { 0 }
+        });
+        read_lines(
+            &document,
+            &read.content,
+            lines,
+            around,
+            budget,
+            host.code_tools() && host.code_ranges() > 0,
+        )
     }
 }
 
@@ -566,11 +603,16 @@ impl McpServer {
             .as_deref()
             .map_or(String::new(), |about| format!(" {about}"));
         let code = self.host.as_ref().is_some_and(|host| host.code_tools());
+        let guidance = if code && self.host.as_ref().is_some_and(|h| h.code_ranges() > 0) {
+            " Check candidate ranges with knowledge.read. Give exact line ranges for each relevant definition and affected call site, even when naming a symbol."
+        } else {
+            ""
+        };
         // What the project holds is said once, in the search (docs/code.md 5.5).
         let (search, schema) = if code {
             (
                 format!(
-                    "Find where things are in the code of this project by words or a question, such as the text of an issue.{about} Returns the places found best first, by file: each definition with its lines and the lines that match. Narrow with path. Start here or with knowledge.grep, then read the places you need in one knowledge.read with refs, then answer."
+                    "Find where things are in the code of this project by words or a question, such as the text of an issue.{about} Returns the places found best first, by file: each definition with its lines and the lines that match. Narrow with path. Start here or with knowledge.grep, then read the places you need in one knowledge.read with refs, then answer.{guidance}"
                 ),
                 crate::code_tools::search_schema(),
             )
@@ -732,7 +774,7 @@ impl McpServer {
             ("knowledge.read", Some(host))
                 if arguments.get("ref").is_some() || arguments.get("refs").is_some() =>
             {
-                let around = number("around").unwrap_or(0) as usize;
+                let around = number("around").map(|n| n as usize);
                 let budget = number("max_chars").map_or(READ_CHARS, |chars| chars as usize);
                 let refs = read_refs(arguments)?;
                 if let [one] = refs.as_slice() {
@@ -933,6 +975,7 @@ fn read_lines(
     lines: Option<(usize, usize)>,
     around: usize,
     budget: usize,
+    verify: bool,
 ) -> Result<String, String> {
     let name = format!("{}:{}", document.source_id, document.object_id);
     let mut all: Vec<&str> = content
@@ -975,6 +1018,19 @@ fn read_lines(
             "… stopped at L{shown} to stay within {budget} characters. Read on with {name}#L{}-{last}.\n",
             shown + 1
         ));
+    }
+    if verify && lines.is_some() {
+        if end > total {
+            out.push_str(&format!(
+                "Requested L{start}-{end} exceeds the file (last line L{total}). Correct the ref.\n"
+            ));
+        } else if shown < end {
+            out.push_str(
+                "Requested range incomplete. Read the remaining lines before citing them.\n",
+            );
+        } else {
+            out.push_str(&format!("Checked L{start}-{end}. Cite specific numbered lines for each relevant change, including separate sites.\n"));
+        }
     }
     Ok(out)
 }

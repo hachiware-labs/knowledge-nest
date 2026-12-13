@@ -248,11 +248,19 @@ pub(crate) fn make_case(
             }
             Some(_) => false,
         };
+        // Without a quote, the evidence is the whole document, as a JMTEB judgment is
+        // (docs/eval.md 12.2). It takes no location hints.
+        let hinted = ["prefix", "suffix", "page", "heading"]
+            .iter()
+            .any(|name| get(name).is_some());
         let (doc, quote) = match (get("doc"), get("quote")) {
             (Some(ConfigValue::String(doc)), Some(ConfigValue::String(quote)))
                 if !js_trim(quote).is_empty() =>
             {
-                (doc.clone(), quote.clone())
+                (doc.clone(), Some(quote.clone()))
+            }
+            (Some(ConfigValue::String(doc)), None) if !js_trim(doc).is_empty() && !hinted => {
+                (doc.clone(), None)
             }
             _ => {
                 return Err(invalid(
@@ -272,10 +280,8 @@ pub(crate) fn make_case(
         let historical = matches!(state_name, Some("inactive" | "needs_review" | "rejected"))
             && qualified.is_match(&doc)
             && matches!(get("version"), Some(ConfigValue::String(_)));
-        let mut reference = vec![
-            ("doc".to_owned(), text(&doc)),
-            ("quote".to_owned(), text(&quote)),
-        ];
+        let mut reference = vec![("doc".to_owned(), text(&doc))];
+        assign(&mut reference, "quote", quote.as_deref().map(text));
         for name in ["prefix", "suffix", "page", "heading"] {
             if truthy(get(name)) {
                 reference.push((name.to_owned(), get(name).cloned().unwrap_or_default()));
@@ -297,11 +303,14 @@ pub(crate) fn make_case(
                 return Err(error);
             }
         };
-        let found = position(
-            &document.content,
-            &ConfigValue::Object(reference.clone()),
-            &document.locations,
-        );
+        let found = match quote {
+            Some(_) => position(
+                &document.content,
+                &ConfigValue::Object(reference.clone()),
+                &document.locations,
+            ),
+            None => object(vec![("range", object(Vec::new()))]),
+        };
         if found.get("range").is_none() {
             if historical {
                 references.push(historical_reference(&reference));
@@ -1115,5 +1124,39 @@ mod tests {
         assert!(js_to_number("abc").is_nan());
         assert!(js_to_number("inf").is_nan());
         assert_eq!(js_to_number("1e2"), 100.0);
+    }
+
+    fn document(object_id: &str, content: &str) -> Document {
+        Document {
+            source_id: "docs".into(),
+            object_id: object_id.into(),
+            version: "v1".into(),
+            content: content.into(),
+            original_hash: None,
+            locations: Vec::new(),
+        }
+    }
+
+    /// A JMTEB judgment names a document and no quote: the whole document is the evidence
+    /// (docs/eval.md 12.2).
+    #[test]
+    fn takes_a_whole_document_as_evidence() {
+        let documents = vec![document("000042.txt", "body")];
+        let input = object(vec![
+            ("question", text("q")),
+            ("doc", text("docs:000042.txt")),
+            ("split", text("dev")),
+        ]);
+        let case = make_case(&input, &documents, &[]).unwrap();
+        let evidence = &items(case.get("evidence"))[0];
+        assert_eq!(string_field(evidence, "doc"), Some("docs:000042.txt"));
+        assert_eq!(evidence.get("quote"), None);
+        assert_eq!(string_field(evidence, "version"), Some("v1"));
+        let hinted = object(vec![
+            ("question", text("q")),
+            ("doc", text("docs:000042.txt")),
+            ("prefix", text("b")),
+        ]);
+        assert!(make_case(&hinted, &documents, &[]).is_err());
     }
 }

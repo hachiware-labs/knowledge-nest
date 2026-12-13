@@ -243,6 +243,51 @@ pub fn module(name: &str) -> Option<&'static ModuleInfo> {
     modules().iter().find(|module| module.name == name)
 }
 
+fn context_args(extra: Vec<Arg>) -> Vec<Arg> {
+    let mut args = vec![
+        int("budget_chars", 1, 1_000_000, 4000),
+        choice("retrieval", &["fill_budget", "top_k"], "fill_budget"),
+        int("max_candidates", 1, 100, 100),
+        arg(
+            "merge_overlaps",
+            Kind::Bool,
+            Presence::Default(Default::Bool(true)),
+        ),
+        arg(
+            "truncate_last",
+            Kind::Bool,
+            Presence::Default(Default::Bool(true)),
+        ),
+        arg(
+            "include_headings",
+            Kind::Bool,
+            Presence::Default(Default::Bool(true)),
+        ),
+        // Left out, the context is what it was before the argument existed.
+        arg("focus_code", Kind::Bool, Presence::Optional),
+        arg(
+            "code_ranges",
+            Kind::Int { min: 1, max: 6 },
+            Presence::Optional,
+        ),
+        arg(
+            "expand_lines",
+            Kind::Int { min: 0, max: 1000 },
+            Presence::Optional,
+        ),
+        arg(
+            "expand_section_chars",
+            Kind::Int {
+                min: 1,
+                max: 1_000_000,
+            },
+            Presence::Optional,
+        ),
+    ];
+    args.extend(extra);
+    args
+}
+
 fn build() -> Vec<ModuleInfo> {
     let parser = ("source", "parser", "files", "corpus");
     let mut list = vec![
@@ -432,6 +477,7 @@ fn build() -> Vec<ModuleInfo> {
             ("index", "index", "chunks", "index"),
             vec![
                 choice("tokenizer", &["lindera", "trigram", "word", "code"], "lindera"),
+                prefix("canonicalize"), prefix("dictionary_file"),
                 arg(
                     "user_dictionary",
                     Kind::Str {
@@ -457,7 +503,7 @@ fn build() -> Vec<ModuleInfo> {
         Module::new(
             "index.vector",
             ("index", "index", "chunks", "index"),
-            vec![model(Presence::Required), prefix("document_prefix")],
+            vec![model(Presence::Required), prefix("document_prefix"), prefix("canonicalize"), prefix("dictionary_file")],
             "Build an exact vector index from the configured chunks.",
         )
         .external(&["embedding model"]),
@@ -467,7 +513,7 @@ fn build() -> Vec<ModuleInfo> {
             vec![
                 model(Presence::Required),
                 int("ef_construction", 32, 10000, 100),
-                prefix("document_prefix"),
+                prefix("document_prefix"), prefix("canonicalize"), prefix("dictionary_file"),
             ],
             "Build an incremental HNSW index using the installed hannoy tool.",
         )
@@ -479,6 +525,30 @@ fn build() -> Vec<ModuleInfo> {
             vec![choice("unicode", &["nfkc", "none"], "nfkc")],
             "Normalize the query.",
         ),
+        Module::new(
+            "query.expand",
+            ("search", "preprocess", "query", "query"),
+            vec![
+                choice("strategy", &["focus", "clauses", "both", "synonyms"], "both"),
+                int("terms", 1, 16, 3),
+                int("max_queries", 2, 8, 4),
+                arg("synonyms", STRING, Presence::Optional), prefix("dictionary_file"),
+            ],
+            "Generate alternative queries from synonyms, selective terms and clauses for retrieval.multi_query.",
+        ),
+        Module::new(
+            "retrieval.multi_query",
+            ("search", "retrieval", "query", "candidates"),
+            vec![
+                int("top_k", 1, 100, 10),
+                int("k", 1, 1000, 10),
+                int("original_weight", 1, 100, 2),
+                choice("fusion", &["document", "rrf"], "document"),
+                choice("long_query", &["refuse", "trim"], "trim"),
+                WEIGHT,
+            ],
+            "Search the original and expanded queries in the keyword index and fuse their ranks.",
+        ).requires(&["index.keyword", "query.expand"]),
         Module::new(
             "retrieval.keyword",
             ("search", "retrieval", "query", "candidates"),
@@ -494,6 +564,13 @@ fn build() -> Vec<ModuleInfo> {
             "Retrieve ranked keyword matches.",
         )
         .requires(&["index.keyword"]),
+        Module::new(
+            "retrieval.outline",
+            ("search", "retrieval", "query", "candidates"),
+            vec![int("top_k", 1, 100, 10), WEIGHT],
+            "Find code definitions by identifier and return the chunks containing their first lines.",
+        )
+        .requires(&["index.outline"]),
         Module::new(
             "retrieval.vector",
             ("search", "retrieval", "query", "candidates"),
@@ -527,12 +604,35 @@ fn build() -> Vec<ModuleInfo> {
             "Combine ranked candidate lists using reciprocal rank fusion, weighting each list by the weight of its retrieval module.",
         ),
         Module::new(
+            "fusion.document",
+            ("search", "fusion", "candidates", "candidates"),
+            vec![int("k", 1, 1000, 60)],
+            "Fuse document ranks by weighted reciprocal rank, keeping one representative chunk per document.",
+        ),
+        Module::new(
             "rerank.model",
             ("search", "rerank", "candidates", "candidates"),
             vec![model(Presence::Required), int("candidates", 1, 32, 10)],
             "Reorder the top candidates with a chat model while keeping their original ranges.",
         )
         .external(&["chat model"]),
+        Module::new(
+            "rerank.proximity",
+            ("search", "rerank", "candidates", "candidates"),
+            vec![
+                choice("unit", &["bigram", "identifier"], "bigram"),
+                int("window", 2, 4096, 160),
+                int("candidates", 1, 100, 30),
+                int("boost", 1, 100, 2),
+            ],
+            "Promote chunks with distinct query bigrams or identifier parts clustered within a character window.",
+        ),
+        Module::new(
+            "rerank.code_coverage",
+            ("search", "rerank", "candidates", "candidates"),
+            vec![int("candidates", 1, 100, 50), int("boost", 1, 100, 5)],
+            "Promote code chunks by boost ranks per distinct matching query word, within the first candidates.",
+        ),
         Module::new(
             "rerank.cross_encoder",
             ("search", "rerank", "candidates", "candidates"),
@@ -543,6 +643,8 @@ fn build() -> Vec<ModuleInfo> {
                 arg("api_key_env", STRING, Presence::Optional),
                 int("candidates", 1, 100, 20),
                 int("max_chars", 1, 100_000, 2000),
+                arg("original_percent", Kind::Int { min: 0, max: 100 }, Presence::Optional),
+                arg("match_window", Kind::Bool, Presence::Optional),
             ],
             "Reorder the top candidates with a reranking model behind a rerank endpoint (Cohere or Jina /v1/rerank, or TEI /rerank) while keeping their original ranges.",
         )
@@ -550,41 +652,82 @@ fn build() -> Vec<ModuleInfo> {
         Module::new(
             "context.assemble",
             ("search", "context", "candidates", "context"),
-            vec![
-                int("budget_chars", 1, 1_000_000, 4000),
-                choice("retrieval", &["fill_budget", "top_k"], "fill_budget"),
-                int("max_candidates", 1, 100, 100),
-                arg(
-                    "merge_overlaps",
-                    Kind::Bool,
-                    Presence::Default(Default::Bool(true)),
-                ),
-                arg(
-                    "truncate_last",
-                    Kind::Bool,
-                    Presence::Default(Default::Bool(true)),
-                ),
-                arg(
-                    "include_headings",
-                    Kind::Bool,
-                    Presence::Default(Default::Bool(true)),
-                ),
-                // Left out, the context is what it was before the argument existed.
-                arg(
-                    "expand_lines",
-                    Kind::Int { min: 0, max: 1000 },
-                    Presence::Optional,
-                ),
-                arg(
-                    "expand_section_chars",
-                    Kind::Int {
-                        min: 1,
-                        max: 1_000_000,
-                    },
-                    Presence::Optional,
-                ),
-            ],
+            context_args(vec![]),
             "Assemble source excerpts within the character budget, optionally widening each to the section it is in when the section has at most expand_section_chars characters, or else by expand_lines lines around it.",
+        ),
+        Module::new(
+            "query.feedback",
+            ("search", "retrieval", "query", "candidates"),
+            vec![
+                int("top_k", 1, 100, 10),
+                int("documents", 1, 10, 3),
+                int("terms", 1, 16, 4),
+                int("original_weight", 1, 100, 3),
+                WEIGHT,
+            ],
+            "Fuse the original keyword search with terms from its leading documents.",
+        )
+        .requires(&["index.keyword"]),
+        Module::new(
+            "retrieval.bm25f",
+            ("search", "retrieval", "query", "candidates"),
+            vec![
+                int("top_k", 1, 100, 10),
+                arg("k1", Kind::Num { min: 0.01, max: 10.00 }, Presence::Default(Default::Num(1.20))),
+                arg("b", Kind::Num { min: 0.00, max: 1.00 }, Presence::Default(Default::Num(0.75))),
+                arg("title_weight", Kind::Num { min: 0.00, max: 100.00 }, Presence::Default(Default::Num(2.00))),
+                WEIGHT,
+            ],
+            "Score title and body term frequencies with field length normalization and shared BM25 saturation.",
+        )
+        .requires(&["index.keyword"]),
+        Module::new(
+            "retrieval.references",
+            ("search", "retrieval", "query", "candidates"),
+            vec![
+                int("top_k", 1, 100, 10),
+                choice("kind", &["any", "call", "import"], "any"),
+                WEIGHT,
+            ],
+            "Find exact identifier references, optionally restricted to calls or imports, in keyword candidates.",
+        )
+        .requires(&["index.keyword"]),
+        Module::new(
+            "fusion.weighted",
+            ("search", "fusion", "candidates", "candidates"),
+            vec![],
+            "Sum per-list normalized scores, retaining the strongest passage per document.",
+        ),
+        Module::new(
+            "fusion.dynamic",
+            ("search", "fusion", "candidates", "candidates"),
+            vec![int("lexical_boost", 1, 10, 2)],
+            "Boost lexical retrieval for identifier-like queries before weighted document fusion.",
+        ),
+        Module::new(
+            "rerank.code_locality",
+            ("search", "rerank", "candidates", "candidates"),
+            vec![
+                int("candidates", 1, 100, 30),
+                int("lines", 1, 50, 5),
+                int("boost", 1, 100, 5),
+            ],
+            "Promote code passages matching distinct identifiers within a short span of lines.",
+        ),
+        Module::new(
+            "context.code_focus",
+            ("search", "context", "candidates", "context"),
+            context_args(vec![int("radius", 0, 100, 4)]),
+            "Focus excerpts on matching code lines and prefer complementary identifier matches in MCP.",
+        ),
+        Module::new(
+            "context.adaptive",
+            ("search", "context", "candidates", "context"),
+            context_args(vec![
+                int("min_percent", 1, 100, 50),
+                int("full_at", 1, 100, 8),
+            ]),
+            "Scale the context budget by the number of distinct candidate documents.",
         ),
         Module::new(
             "answer.generate",
@@ -885,7 +1028,10 @@ mod tests {
         let keyword = module("index.keyword").unwrap();
         let read = read_args(keyword, &value(r#"{"user_dictionary": "  a.csv　"}"#));
         assert_eq!(
-            read[1].1,
+            read.iter()
+                .find(|(arg, _)| arg.name == "user_dictionary")
+                .unwrap()
+                .1,
             ArgResult::Value {
                 value: Some(ConfigValue::String("a.csv".into())),
                 defaulted: false
@@ -901,7 +1047,9 @@ mod tests {
     #[test]
     fn describes_modules_in_registration_order() {
         let names: Vec<_> = modules().iter().map(|module| module.name).collect();
-        assert_eq!(names.len(), 32);
+        assert_eq!(names.len(), 46);
+        assert!(names.contains(&"rerank.proximity"));
+        assert!(names.contains(&"rerank.code_coverage"));
         assert_eq!(names[0], "source.filesystem");
         let text = serde_json::to_string(module("hannoy.index").unwrap()).unwrap();
         assert!(

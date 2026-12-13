@@ -461,6 +461,8 @@ fn text_output(
         "dictionary" => {
             if kind == "suggest" {
                 crate::cli_dictionary::dictionary_text(data)
+            } else if kind == "extract" {
+                crate::cli_text::readable(data)
             } else {
                 field("user_dictionary")
             }
@@ -516,7 +518,7 @@ fn action_table(command: &str) -> Option<&'static [(&'static str, i64)]> {
             ("use", 2),
         ],
         "report" => &[("show", 2), ("list", 1), ("compare", 3)],
-        "dictionary" => &[("suggest", 1), ("add", 2)],
+        "dictionary" => &[("suggest", 1), ("add", 2), ("extract", 1)],
         "evidence-map" => &[
             ("create", 1),
             ("list", 1),
@@ -578,6 +580,22 @@ fn dispatch(
         state.command = "use";
     }
     let command = state.command;
+    if command == "optimize"
+        && let Some((data, text)) = crate::cli_optimize::command(
+            env,
+            state.cancel,
+            state.events.clone(),
+            parsed,
+            &project,
+            &|line| print_error(line),
+        )?
+    {
+        if json {
+            return Ok(Done::Data(data));
+        }
+        print(&text);
+        return Ok(Done::Quiet);
+    }
     if let Some((action, argument)) = crate::cli_store::route(command, parsed, &project, env)? {
         let (data, text) = crate::cli_store::command(
             action,
@@ -674,6 +692,17 @@ fn dispatch(
         || [config_value, value("build"), value("report")]
             .iter()
             .any(|value| value.is_some_and(blank))
+        || (command == "dictionary"
+            && if first == Some("extract") {
+                value("output").is_none_or(blank)
+                    || if parsed.flag("corpus") {
+                        value("model").is_some() || value("report").is_some()
+                    } else {
+                        value("model").is_none_or(blank)
+                    }
+            } else {
+                parsed.flag("corpus") || value("model").is_some() || value("output").is_some()
+            })
         || (command == "dictionary"
             && if kind.as_deref() == Some("add") {
                 !config_value.is_some_and(|config| !config.is_empty())
@@ -964,6 +993,32 @@ fn dispatch(
         .map(Done::Data);
     }
     if command == "dictionary" {
+        if kind.as_deref() == Some("extract") {
+            let output = env.resolve(value("output").unwrap_or_default());
+            if std::path::Path::new(&output).exists() {
+                return Err(invalid("Choose a new dictionary output file."));
+            }
+            if parsed.flag("corpus") {
+                let (rules, summary) =
+                    crate::cli_dictionary::mine(&project, &output, state.cancel)?;
+                write_new_file(&output, &rules)?;
+                return Ok(Done::Data(summary));
+            }
+            let choice = generator_choice(&project, parsed, "extract");
+            let settings = choice
+                .get("settings")
+                .ok_or_else(|| invalid("Select a configured chat model with --model."))?;
+            let (rules, summary) = crate::cli_dictionary::extract(
+                &project,
+                value("report"),
+                &deserialize(settings, "dictionary model")?,
+                &output,
+                &NoCharge,
+                state.cancel,
+            )?;
+            write_new_file(&output, &rules)?;
+            return Ok(Done::Data(summary));
+        }
         if kind.as_deref() == Some("add") {
             state.run_id = Some(new_run_id());
             let candidate = env.resolve(config_value.unwrap_or_default());
@@ -2788,7 +2843,7 @@ fn tag_build(
 // ---------------------------------------------------------------------------------------------
 // Evaluation
 
-fn write_new_file(path: &str, content: &str) -> Result<(), CliError> {
+pub(crate) fn write_new_file(path: &str, content: &str) -> Result<(), CliError> {
     use std::io::Write;
     std::fs::OpenOptions::new()
         .write(true)
@@ -3058,7 +3113,142 @@ fn latest_stage_id(connection: &Connection, stage: &str) -> Result<Option<String
         .map_err(sqlite)
 }
 
-/// `nest eval`
+/// Build only the changed stages against the pinned input. Passing config keeps the
+/// result a candidate, so it never replaces the project's active build.
+pub(crate) fn build_trial(
+    env: &CliEnv,
+    cancel: &Cancellation,
+    events: Arc<dyn CliEvents>,
+    directory: &str,
+    candidate: &str,
+    input: &str,
+    from: &str,
+) -> Result<String, CliError> {
+    let mut state = Run {
+        command: "build",
+        run_id: Some(new_run_id()),
+        warnings: Vec::new(),
+        env,
+        cancel,
+        events,
+        context: None,
+    };
+    let path = find_project(Some(directory), &env.cwd)?;
+    let project = load_project(
+        path.as_deref(),
+        "build",
+        Some(candidate),
+        env,
+        &mut state.warnings,
+    )?;
+    let parsed = Parsed {
+        values: vec![
+            ("config".into(), text(candidate)),
+            ("input".into(), text(input)),
+            ("from".into(), text(from)),
+        ],
+        positionals: Vec::new(),
+    };
+    build_project(&mut state, &project, &parsed)?
+        .get("build_id")
+        .and_then(ConfigValue::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| CliError::plain("The candidate build has no build_id."))
+}
+
+/// `eval` of one trial of an optimization (docs/eval.md 12.2): the project in `directory`, with
+/// the configuration file `candidate` of it, scores `build` (the current build when `None`) on
+/// `split`. The report is saved as `eval` saves it, without a tag.
+pub(crate) fn evaluate_trial(
+    env: &CliEnv,
+    cancel: &Cancellation,
+    events: Arc<dyn CliEvents>,
+    directory: &str,
+    candidate: &str,
+    build: Option<&str>,
+    (split, dataset): (&str, Option<&str>),
+) -> Result<ConfigValue, CliError> {
+    let mut state = Run {
+        command: "eval",
+        run_id: None,
+        warnings: Vec::new(),
+        env,
+        cancel,
+        events,
+        context: None,
+    };
+    let path = find_project(Some(directory), &env.cwd)?;
+    let mut project = load_project(
+        path.as_deref(),
+        "eval",
+        Some(candidate),
+        env,
+        &mut state.warnings,
+    )?;
+    // eval --config deliberately inherits the active evaluation data. Only an explicit
+    // optimizer measure can override that choice, never a candidate search configuration.
+    if let Some(reference) = dataset
+        && let ConfigValue::Object(entries) = &mut project.config
+    {
+        assign(
+            entries,
+            "eval-data",
+            Some(object(vec![("use", text(reference))])),
+        );
+    }
+    let mut values = vec![
+        ("config".to_owned(), text(candidate)),
+        ("split".to_owned(), text(split)),
+    ];
+    if let Some(build) = build {
+        values.push(("build".to_owned(), text(build)));
+    }
+    let parsed = Parsed {
+        values,
+        positionals: Vec::new(),
+    };
+    with_execution_lock(&project.paths, || {
+        let connection = open_state(&project.paths, false)?;
+        evaluate_command(&mut state, &project, &connection, &parsed)
+    })
+}
+
+/// Apply the same cutoff rule before a trial and during an actual evaluation.
+pub(crate) fn check_recall_depth(
+    plan: &[Step],
+    eval_settings: &ConfigValue,
+) -> Result<(), CliError> {
+    let top = plan
+        .iter()
+        .filter(|step| step.module.role == "retrieval")
+        .map(|step| match step.arg("top_k") {
+            Some(ConfigValue::Number(value)) => *value,
+            _ => f64::NAN,
+        })
+        .fold(f64::NEG_INFINITY, |max, value| {
+            if value.is_nan() || max.is_nan() {
+                f64::NAN
+            } else {
+                max.max(value)
+            }
+        });
+    let conflict = items(
+        eval_settings
+            .get("recall")
+            .and_then(|recall| recall.get("at")),
+    )
+    .iter()
+    .any(|at| matches!(at, ConfigValue::Number(at) if *at > top));
+    if conflict {
+        return Err(CliError::new(
+            2,
+            "ARG_CONFLICT",
+            "Evaluation uses k greater than search top_k.",
+        ));
+    }
+    Ok(())
+}
+
 fn evaluate_command(
     state: &mut Run,
     project: &Project,
@@ -3091,34 +3281,7 @@ fn evaluate_command(
     } else {
         stage(&project.plan, "search").to_vec()
     };
-    let top = plan
-        .iter()
-        .filter(|step| step.module.role == "retrieval")
-        .map(|step| match step.arg("top_k") {
-            Some(ConfigValue::Number(value)) => *value,
-            _ => f64::NAN,
-        })
-        .fold(f64::NEG_INFINITY, |max, value| {
-            if value.is_nan() || max.is_nan() {
-                f64::NAN
-            } else {
-                max.max(value)
-            }
-        });
-    let conflict = items(
-        eval_settings
-            .get("recall")
-            .and_then(|recall| recall.get("at")),
-    )
-    .iter()
-    .any(|at| matches!(at, ConfigValue::Number(at) if *at > top));
-    if conflict {
-        return Err(CliError::new(
-            2,
-            "ARG_CONFLICT",
-            "Evaluation uses k greater than search top_k.",
-        ));
-    }
+    check_recall_depth(&plan, &eval_settings)?;
     let build_id = js_string(build.get("build_id"));
     let stored = stored_config(connection, &build_id)?;
     let config = match stored {

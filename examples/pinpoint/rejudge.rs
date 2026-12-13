@@ -138,6 +138,73 @@ impl Judges {
         Ok((task, &self.judges[id]))
     }
 
+    /// Inspect recorded outputs only. A replay retains the old submission.
+    pub fn diagnose(&mut self, path: &Path) -> Result<()> {
+        let records = Transcript::read(BufReader::new(fs::File::open(path)?))?;
+        for ((task, run), transcript) in Transcript::group(records) {
+            let (spec, judge) = self.judge(&task)?;
+            let mut shown = pinpoint_bench::judge::Received::default();
+            let mut first = HashMap::new();
+            let mut answer = None;
+            for (i, record) in transcript.records.iter().enumerate() {
+                match &record.event {
+                    Event::Call {
+                        tool,
+                        arguments,
+                        output,
+                        ..
+                    } => {
+                        let text = judged_output(tool, output);
+                        judge.receive_call(
+                            tool,
+                            arguments,
+                            text.as_deref().unwrap_or(output),
+                            &mut shown,
+                        );
+                        for (f, hunks) in judge.reached(&shown).hunks.iter().enumerate() {
+                            for (h, reached) in hunks.iter().enumerate() {
+                                if *reached {
+                                    first.entry((f, h)).or_insert((i, tool));
+                                }
+                            }
+                        }
+                    }
+                    Event::Submit {
+                        locations,
+                        accepted: true,
+                        ..
+                    } => {
+                        answer = Some(locations.as_slice());
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let reached = judge.reached(&shown);
+            let hit = pinpoint_bench::hits(judge.gold(), answer.unwrap_or_default());
+            for (f, file) in judge.gold().files.iter().enumerate() {
+                for (h, lines) in file.hunks.iter().enumerate() {
+                    let stage = match (reached.files[f], reached.hunks[f][h], hit.hunks[f][h]) {
+                        (_, true, true) => "shown_hit",
+                        (_, false, true) => "unseen_hit",
+                        (_, true, false) => "answer_miss",
+                        (false, _, false) => "file_miss",
+                        _ => "range_miss",
+                    };
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "task": task, "run":run, "split":spec.split(), "file":file.path,
+                            "hunk":h, "lines":lines, "first_record":first.get(&(f,h)),
+                            "submitted":answer.is_some(), "stage":stage
+                        })
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Scores one run again, keeping what the runner set.
     pub fn rejudge(
         &mut self,

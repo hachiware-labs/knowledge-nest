@@ -199,11 +199,13 @@ Office、古い Office、ODF、EPUB、RTF の文書を docling で読み取り�
 
 ### index.keyword
 
-BM25 のキーワード索引を作ります。
+BM25 のキーワード索引を作ります。`dictionary_file` でプロジェクト直下からの相対パスを指定すると、外部 YAML の `canonicalize` を使います。`canonicalize` は `サーバ => サーバー` のように1行1規則で指定します。索引を作るときの見出しと本文、検索するときの質問に同じ表記統一を適用します。保存した本文と引用位置は変わりません。規則の変更時には索引を作り直します。
 
 | 引数 | 型 | 既定値 | 範囲・候補 |
 | --- | --- | --- | --- |
 | `tokenizer` | 列挙 | `"lindera"` | `lindera`、`trigram`、`word`、`code` |
+| `canonicalize` | 文字列 | 省略可 | — |
+| `dictionary_file` | 文字列 | 省略可 | — |
 | `user_dictionary` | 文字列または null | 省略可 | — |
 | `short_query` | 列挙 | 省略可 | `bigram`、`none` |
 
@@ -216,7 +218,7 @@ List the definitions of each code file and the headings of each Markdown file, w
 
 ### index.vector
 
-設定したチャンクから厳密なベクトル索引を作ります。
+設定したチャンクから厳密なベクトル索引を作ります。 直書きの `canonicalize` または `dictionary_file` の表記統一を、文書と質問の接頭辞を付ける前に適用します。
 
 必要な構成は `embedding model` です。
 
@@ -224,10 +226,12 @@ List the definitions of each code file and the headings of each Markdown file, w
 | --- | --- | --- | --- |
 | `model` | 文字列 | 必須 | — |
 | `document_prefix` | 文字列 | 省略可 | — |
+| `canonicalize` | 文字列 | 省略可 | — |
+| `dictionary_file` | 文字列 | 省略可 | — |
 
 ### hannoy.index
 
-追加した hannoy で、差分更新できる HNSW 索引を作ります。
+追加した hannoy で、差分更新できる HNSW 索引を作ります。 直書きの `canonicalize` または `dictionary_file` の表記統一を、文書と質問の接頭辞を付ける前に適用します。
 
 必要な構成は `hannoy tool`、`embedding model` です。
 
@@ -236,6 +240,8 @@ List the definitions of each code file and the headings of each Markdown file, w
 | `model` | 文字列 | 必須 | — |
 | `ef_construction` | 整数 | `100` | 32〜10000 |
 | `document_prefix` | 文字列 | 省略可 | — |
+| `canonicalize` | 文字列 | 省略可 | — |
+| `dictionary_file` | 文字列 | 省略可 | — |
 
 ## search
 
@@ -246,6 +252,33 @@ List the definitions of each code file and the headings of each Markdown file, w
 | 引数 | 型 | 既定値 | 範囲・候補 |
 | --- | --- | --- | --- |
 | `unicode` | 列挙 | `"nfkc"` | `nfkc`、`none` |
+
+### query.expand
+
+元の質問を残し、追加の検索語を作ります。`focus` は索引にある語を出現チャンク数の少ない順に最大 `terms` 語選び、元の順に並べます。`clauses` は句読点や改行で分けた節を末尾から使い、`both` は両方を使います。`dictionary_file` から外部 YAML の `synonyms` を読み込めます。直書きの場合は `synonyms` に `FAQ => よくある質問` のように1行1規則で書きます。`index.keyword` の表記統一を質問と規則の左辺に適用し、大小文字を区別して部分一致で置換します。表記統一後に重複する検索は除き、他の展開より先に使います。`strategy: synonyms` なら置換だけを行います。`max_queries` は原文を含む総数です。前処理の最後に置き、`retrieval.multi_query` と組み合わせます。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `strategy` | 列挙 | `"both"` | `focus`、`clauses`、`both`、`synonyms` |
+| `terms` | 整数 | `3` | 1〜16 |
+| `max_queries` | 整数 | `4` | 2〜8 |
+| `synonyms` | 文字列 | 省略可 | — |
+| `dictionary_file` | 文字列 | 省略可 | — |
+
+### retrieval.multi_query
+
+原文と追加の質問で同じ範囲をキーワード検索し、重み付きの逆順位融合でまとめます。原文の重みは `original_weight`、各追加質問は1です。`document` は文書単位、`rrf` はチャンク単位で統合します。`weight` は他の検索方式とさらに融合するときの重みです。外部モデルを呼びません。
+
+必要な構成は `index.keyword`、`query.expand` です。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `top_k` | 整数 | `10` | 1〜100 |
+| `k` | 整数 | `10` | 1〜1000 |
+| `original_weight` | 整数 | `2` | 1〜100 |
+| `fusion` | 列挙 | `"document"` | `document`、`rrf` |
+| `long_query` | 列挙 | `"trim"` | `refuse`、`trim` |
+| `weight` | 数値 | 省略可 | 0〜100 |
 
 ### retrieval.keyword
 
@@ -258,6 +291,17 @@ List the definitions of each code file and the headings of each Markdown file, w
 | `top_k` | 整数 | `10` | 1〜100 |
 | `weight` | 数値 | 省略可 | 0〜100 |
 | `long_query` | 列挙 | 省略可 | `refuse`、`trim` |
+
+### retrieval.outline
+
+コードの定義名を検索し、先頭行を含むチャンクを返します。大文字と小文字を区別せず、識別子全体の一致を部分の一致より優先します。Markdown の見出しは対象外です。
+
+必要な構成は `index.outline` です。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `top_k` | 整数 | `10` | 1〜100 |
+| `weight` | 数値 | 省略可 | 0〜100 |
 
 ### retrieval.vector
 
@@ -294,6 +338,14 @@ hannoy の HNSW 索引から候補を取得します。
 | --- | --- | --- | --- |
 | `k` | 整数 | `60` | 1〜1000 |
 
+### fusion.document
+
+検索方式ごとに同じ文書の2件目以降を除いて順位を振り直し、重み付きの逆順位融合で統合します。文書ごとに加点が最大だったチャンクを1件返します。同点では先に取得したものを優先します。単独の検索にも使えます。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `k` | 整数 | `60` | 1〜1000 |
+
 ### rerank.model
 
 チャットモデルで上位候補を並べ替えます。原文上の範囲は変えません。
@@ -305,9 +357,29 @@ hannoy の HNSW 索引から候補を取得します。
 | `model` | 文字列 | 必須 | — |
 | `candidates` | 整数 | `10` | 1〜32 |
 
+### rerank.proximity
+
+上位 `candidates` 件の本文を `window` 文字の範囲で走査し、質問と共通する単位の種類数が最も多い範囲を探します。`bigram` は連続する英数字や日本語の2文字組、`identifier` は記号・大文字小文字の境界で分けた2文字以上の識別子の部分です。大小文字を区別せず、元の順位から種類数 × `boost` を引いて昇順に並べます。同点は検索順で、質問に2種類なければ変更しません。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `unit` | 列挙 | `"bigram"` | `bigram`、`identifier` |
+| `window` | 整数 | `160` | 2〜4096 |
+| `candidates` | 整数 | `30` | 1〜100 |
+| `boost` | 整数 | `2` | 1〜100 |
+
+### rerank.code_coverage
+
+コード検索の上位 `candidates` 件を、元の順位から一致した語の種類数 × `boost` を引いた値の小さい順に並べます。英字の大小を区別せず、チャンク本文の部分一致を数えます。3文字未満の語と一部の一般語を除き、残った語が2種類未満なら順位を変えません。同点では検索順を保ちます。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `candidates` | 整数 | `50` | 1〜100 |
+| `boost` | 整数 | `5` | 1〜100 |
+
 ### rerank.cross_encoder
 
-リランカー（cross-encoder）で上位候補を並べ替えます。`format: cohere` は Cohere・Jina 形式の `/v1/rerank`（llama.cpp、vLLM、Infinity も同じ形式）、`tei` は Text Embeddings Inference の `/rerank` に送ります。キーは `api_key_env` に書いた環境変数から読みます。原文上の範囲は変えません。
+リランカー（cross-encoder）で上位候補を並べ替えます。`format: cohere` は Cohere・Jina 形式の `/v1/rerank`（llama.cpp、vLLM、Infinity も同じ形式）、`tei` は Text Embeddings Inference の `/rerank` に送ります。キーは `api_key_env` に書いた環境変数から読みます。原文上の範囲は変えません。`match_window: true` では本文から質問と共通する文字2文字組の種類が最も多い範囲を選びます。`original_percent` は元順位の重み（0〜100%、省略時0）です。定数1の逆順位融合を使い、100ではモデルを呼びません。
 
 必要な構成は `rerank endpoint` です。
 
@@ -319,10 +391,12 @@ hannoy の HNSW 索引から候補を取得します。
 | `api_key_env` | 文字列 | 省略可 | — |
 | `candidates` | 整数 | `20` | 1〜100 |
 | `max_chars` | 整数 | `2000` | 1〜100000 |
+| `original_percent` | 整数 | 省略可 | 0〜100 |
+| `match_window` | 真偽値 | 省略可 | — |
 
 ### context.assemble
 
-文字数の予算内で出典の抜粋を組み立てます。`expand_section_chars` を書くと、各候補を、それがある節の全体（上の見出しから、同じか上の階層の次の見出しの前まで）に広げます。節がその文字数を超えるときは広げません。`expand_lines` を書くと、節に広げなかった候補を前後の行まで広げます。どちらも文脈だけを広げ、検索結果の範囲は変えません。
+文字数の予算内で出典の抜粋を組み立てます。`expand_section_chars` を書くと、各候補を、それがある節の全体（上の見出しから、同じか上の階層の次の見出しの前まで）に広げます。節がその文字数を超えるときは広げません。`expand_lines` を書くと、節に広げなかった候補を前後の行まで広げます。どちらも文脈だけを広げ、検索結果の範囲は変えません。`focus_code: true` はコード MCP の検索表示で識別子の完全一致と別の質問語を含む行を優先します。`code_ranges: 3` でコード MCP は各候補に最大3か所の重ならない行範囲を示し、読み取り時に指定範囲を照合します（1〜6）。
 
 | 引数 | 型 | 既定値 | 範囲・候補 |
 | --- | --- | --- | --- |
@@ -332,8 +406,112 @@ hannoy の HNSW 索引から候補を取得します。
 | `merge_overlaps` | 真偽値 | `true` | — |
 | `truncate_last` | 真偽値 | `true` | — |
 | `include_headings` | 真偽値 | `true` | — |
+| `focus_code` | 真偽値 | 省略可 | — |
+| `code_ranges` | 整数 | 省略可 | 1〜6 |
 | `expand_lines` | 整数 | 省略可 | 0〜1000 |
 | `expand_section_chars` | 整数 | 省略可 | 1〜1000000 |
+
+### query.feedback
+
+初回検索の上位文書から追加語を選び、再検索した順位を元の順位と融合します。
+
+必要な構成は `index.keyword` です。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `top_k` | 整数 | `10` | 1〜100 |
+| `documents` | 整数 | `3` | 1〜10 |
+| `terms` | 整数 | `4` | 1〜16 |
+| `original_weight` | 整数 | `3` | 1〜100 |
+| `weight` | 数値 | 省略可 | 0〜100 |
+
+### retrieval.bm25f
+
+タイトルと本文の長さを別々に補正し、重み付きの出現頻度に BM25 を適用します。title_weight が0のときは本文だけを使います。
+
+必要な構成は `index.keyword` です。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `top_k` | 整数 | `10` | 1〜100 |
+| `k1` | 数値 | `1.2` | 0.01〜10 |
+| `b` | 数値 | `0.75` | 0〜1 |
+| `title_weight` | 数値 | `2` | 0〜100 |
+| `weight` | 数値 | 省略可 | 0〜100 |
+
+### retrieval.references
+
+キーワード検索の上位100チャンクから識別子の参照、呼び出し、インポートを字句で判定します。同名の異なる定義は区別しません。
+
+必要な構成は `index.keyword` です。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `top_k` | 整数 | `10` | 1〜100 |
+| `kind` | 列挙 | `"any"` | `any`、`call`、`import` |
+| `weight` | 数値 | 省略可 | 0〜100 |
+
+### fusion.weighted
+
+検索ごとにスコアを最小値と最大値で正規化して重み付きで合計し、文書単位にまとめます。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+
+### fusion.dynamic
+
+識別子やパスらしい質問では定義・参照検索（どちらもなければキーワード系）の重みを増やし、正規化スコアを文書単位で合計します。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `lexical_boost` | 整数 | `2` | 1〜10 |
+
+### rerank.code_locality
+
+連続する指定行数に異なる識別子が集まる候補を優先します。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `candidates` | 整数 | `30` | 1〜100 |
+| `lines` | 整数 | `5` | 1〜50 |
+| `boost` | 整数 | `5` | 1〜100 |
+
+### context.code_focus
+
+一致したコード行を中心に前後 radius 行を抜粋します。コード MCP では一致行の選択と短い参照の読み取りにも使います。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `budget_chars` | 整数 | `4000` | 1〜1000000 |
+| `retrieval` | 列挙 | `"fill_budget"` | `fill_budget`、`top_k` |
+| `max_candidates` | 整数 | `100` | 1〜100 |
+| `merge_overlaps` | 真偽値 | `true` | — |
+| `truncate_last` | 真偽値 | `true` | — |
+| `include_headings` | 真偽値 | `true` | — |
+| `focus_code` | 真偽値 | 省略可 | — |
+| `code_ranges` | 整数 | 省略可 | 1〜6 |
+| `expand_lines` | 整数 | 省略可 | 0〜1000 |
+| `expand_section_chars` | 整数 | 省略可 | 1〜1000000 |
+| `radius` | 整数 | `4` | 0〜100 |
+
+### context.adaptive
+
+候補の文書数に合わせて文字数上限を調整します。最小は min_percent %、full_at 文書以上では全予算を使います。
+
+| 引数 | 型 | 既定値 | 範囲・候補 |
+| --- | --- | --- | --- |
+| `budget_chars` | 整数 | `4000` | 1〜1000000 |
+| `retrieval` | 列挙 | `"fill_budget"` | `fill_budget`、`top_k` |
+| `max_candidates` | 整数 | `100` | 1〜100 |
+| `merge_overlaps` | 真偽値 | `true` | — |
+| `truncate_last` | 真偽値 | `true` | — |
+| `include_headings` | 真偽値 | `true` | — |
+| `focus_code` | 真偽値 | 省略可 | — |
+| `code_ranges` | 整数 | 省略可 | 1〜6 |
+| `expand_lines` | 整数 | 省略可 | 0〜1000 |
+| `expand_section_chars` | 整数 | 省略可 | 1〜1000000 |
+| `min_percent` | 整数 | `50` | 1〜100 |
+| `full_at` | 整数 | `8` | 1〜100 |
 
 ## ask
 
@@ -358,7 +536,7 @@ hannoy の HNSW 索引から候補を取得します。
 | `metric.evidence_rank`（省略可） | `at` は1〜100の整数の配列。省くと `[10]`。根拠ごとの順位から `mrr@k` と `ndcg@k` を出す | 作られない |
 | `metric.context_share`（省略可） | 引数なし。文脈の文字のうち、根拠が占める割合を `evidence_share@context` として出す | 作られない |
 
-`index.vector` と `hannoy.index` の `document_prefix`、`retrieval.vector` と `hannoy.search` の `query_prefix` は、埋め込む文の先頭に付ける文字列です（`passage: ` と `query: ` など）。検索モジュールの `weight` は `fusion.rrf` での重みです。どれも省くと、以前と同じ設定IDのままです。
+`index.vector` と `hannoy.index` の `document_prefix`、`retrieval.vector` と `hannoy.search` の `query_prefix` は、埋め込む文の先頭に付ける文字列です（`passage: ` と `query: ` など）。検索モジュールの `weight` は `fusion.rrf` と `fusion.document` での重みです。どれも省くと、以前と同じ設定IDのままです。
 
 ## Wiki・PARA のモジュール
 

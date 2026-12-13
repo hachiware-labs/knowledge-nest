@@ -1,0 +1,49 @@
+# Code index. Use the files and places tags from optimize-code-localization.yaml.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: retrieval
+      options:
+        focus:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - context.code_focus: { radius: [2, 5, 10] }
+        locality:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - rerank.code_locality: { candidates: 50, lines: [1, 5, 10], boost: 5 }
+            - context.assemble: {}
+        references:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.references: { top_k: 10, kind: [any, call, import], weight: [0.25, 1] }
+            - fusion.rrf: { k: 10 }
+            - rerank.code_locality: { candidates: 50, lines: 5 }
+            - context.code_focus: { radius: [4, 8] }
+        calls:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.references: { top_k: 10, kind: call, weight: [0.5, 1, 2] }
+            - fusion.rrf: { k: 10 }
+            - context.assemble: { budget_chars: [4000, 8000] }
+        names_and_calls:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.outline: { top_k: 10, weight: 2 }
+            - retrieval.references: { top_k: 10, kind: call, weight: [0.25, 1, 2] }
+            - fusion.rrf: { k: 10 }
+            - rerank.proximity: { unit: identifier, candidates: 50, window: 120, boost: 15 }
+            - context.assemble: { budget_chars: [4000, 8000] }
+        adaptive:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.outline: { top_k: 10, weight: 2 }
+            - fusion.dynamic: { lexical_boost: [1, 2] }
+            - context.adaptive: { min_percent: 50, full_at: 8 }
+  measure:
+    files: { data: files, split: dev }
+    places: { data: places, split: dev }
+  goal:
+    main: places.evidence_recall@context
+    tie: files.ndcg@10
+    keep: { files.ndcg@10: { drop: 0 } }

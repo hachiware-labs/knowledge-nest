@@ -1,0 +1,39 @@
+# MLDR Japanese dev experiment. Replace the example terms for other collections.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: spelling
+      options:
+        original: {}
+        canonical:
+          index:
+            - index.keyword:
+                tokenizer: lindera
+                canonicalize: |
+                  アメリカ合衆国 => 米国
+                  英国 => イギリス
+                  イスラーム => イスラム
+                  コンピュータ => コンピューター
+                  アイデンティティ => アイデンティティー
+                  ヴァイオリン => バイオリン
+    - name: expansion
+      options:
+        original: {}
+        expanded:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand:
+                strategy: both
+                terms: 5
+                max_queries: 4
+                synonyms: |
+                  アメリカ => 米国
+                  米国 => アメリカ
+                  NHK => 日本放送協会
+                  イギリス => 英国
+                  地球温暖化 => 気候変動
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 1 }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.mrr@10

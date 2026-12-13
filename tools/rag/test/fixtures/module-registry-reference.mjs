@@ -93,6 +93,7 @@ register('chunk.context', 'transform', 'context', 'chunks', 'chunks', {
 (input) => input);
 register('index.keyword', 'index', 'index', 'chunks', 'index', {
   tokenizer: choice(['lindera', 'trigram', 'word', 'code'], 'lindera'),
+  canonicalize: z.string().min(1).optional(), dictionary_file: z.string().min(1).optional(),
   user_dictionary: z.string().trim().min(1).nullable().optional(),
   short_query: z.enum(['bigram', 'none']).optional(),
 }, 'Build the BM25 keyword index.', (input, args, ctx) => ctx.index(input, args));
@@ -105,11 +106,11 @@ register('index.outline', 'index', 'index', 'chunks', 'index', {},
 const prefix = z.string().min(1).optional();
 const weight = z.number().min(0).max(100).optional();
 register('index.vector', 'index', 'index', 'chunks', 'index', {
-  model: z.string().min(1), document_prefix: prefix,
+  model: z.string().min(1), document_prefix: prefix, canonicalize: prefix, dictionary_file: prefix,
 }, 'Build an exact vector index from the configured chunks.', (input, args, ctx) => ctx.indexVector(input, args),
 { external: true, deterministic: false, requires: ['embedding model'] });
 register('hannoy.index', 'index', 'index', 'chunks', 'index', {
-  model: z.string().min(1), ef_construction: integer(32, 10000, 100), document_prefix: prefix,
+  model: z.string().min(1), ef_construction: integer(32, 10000, 100), document_prefix: prefix, canonicalize: prefix, dictionary_file: prefix,
 }, 'Build an incremental HNSW index using the installed hannoy tool.',
 (input, args, ctx) => ctx.indexVector(input, args, 'hannoy'),
 { tool: 'hannoy', external: true, deterministic: false, requires: ['hannoy tool', 'embedding model'] });
@@ -117,9 +118,23 @@ register('query.normalize', 'search', 'preprocess', 'query', 'query', {
   unicode: choice(['nfkc', 'none'], 'nfkc'),
 }, 'Normalize the query.', (input, args) => ({ ...input,
   query: args.unicode === 'nfkc' ? input.query.trim().normalize('NFKC') : input.query.trim() }));
+register('query.expand', 'search', 'preprocess', 'query', 'query', {
+  strategy: choice(['focus', 'clauses', 'both', 'synonyms'], 'both'),
+  terms: integer(1, 16, 3), max_queries: integer(2, 8, 4), synonyms: z.string().min(1).optional(), dictionary_file: prefix,
+}, 'Generate alternative queries from synonyms, selective terms and clauses for retrieval.multi_query.',
+(input, args, ctx) => ctx.expand(input, args));
+register('retrieval.multi_query', 'search', 'retrieval', 'query', 'candidates', {
+  top_k: integer(1, 100, 10), k: integer(1, 1000, 10), original_weight: integer(1, 100, 2),
+  fusion: choice(['document', 'rrf'], 'document'), long_query: choice(['refuse', 'trim'], 'trim'), weight,
+}, 'Search the original and expanded queries in the keyword index and fuse their ranks.',
+(input, args, ctx) => ctx.retrieve(input, args), { requires: ['index.keyword', 'query.expand'] });
 register('retrieval.keyword', 'search', 'retrieval', 'query', 'candidates', {
   top_k: integer(1, 100, 10), weight, long_query: z.enum(['refuse', 'trim']).optional(),
 }, 'Retrieve ranked keyword matches.', (input, args, ctx) => ctx.retrieve(input, args), { requires: ['index.keyword'] });
+register('retrieval.outline', 'search', 'retrieval', 'query', 'candidates', {
+  top_k: integer(1, 100, 10), weight,
+}, 'Find code definitions by identifier and return the chunks containing their first lines.',
+(input, args, ctx) => ctx.retrieve(input, args), { requires: ['index.outline'] });
 register('retrieval.vector', 'search', 'retrieval', 'query', 'candidates', {
   model: z.string().min(1), top_k: integer(1, 100, 10), weight, query_prefix: prefix,
 }, 'Rank chunks by cosine similarity to the query embedding.', (input, args, ctx) => ctx.retrieveVector(input, args),
@@ -133,26 +148,65 @@ register('fusion.rrf', 'search', 'fusion', 'candidates', 'candidates', {
   k: integer(1, 1000, 60),
 }, 'Combine ranked candidate lists using reciprocal rank fusion, weighting each list by the weight of its retrieval module.',
 (input, args, ctx) => ctx.fuse(input, args));
+register('fusion.document', 'search', 'fusion', 'candidates', 'candidates', {
+  k: integer(1, 1000, 60),
+}, 'Fuse document ranks by weighted reciprocal rank, keeping one representative chunk per document.',
+(input, args, ctx) => ctx.fuse(input, args));
 register('rerank.model', 'search', 'rerank', 'candidates', 'candidates', {
   model: z.string().min(1), candidates: integer(1, 32, 10),
 }, 'Reorder the top candidates with a chat model while keeping their original ranges.',
 (input, args, ctx) => ctx.rerank(input, args), { external: true, deterministic: false, requires: ['chat model'] });
+register('rerank.proximity', 'search', 'rerank', 'candidates', 'candidates', {
+  unit: choice(['bigram', 'identifier'], 'bigram'), window: integer(2, 4096, 160),
+  candidates: integer(1, 100, 30), boost: integer(1, 100, 2),
+}, 'Promote chunks with distinct query bigrams or identifier parts clustered within a character window.',
+(input, args, ctx) => ctx.rerank(input, args));
+register('rerank.code_coverage', 'search', 'rerank', 'candidates', 'candidates', {
+  candidates: integer(1, 100, 50), boost: integer(1, 100, 5),
+}, 'Promote code chunks by boost ranks per distinct matching query word, within the first candidates.',
+(input, args, ctx) => ctx.rerank(input, args));
 register('rerank.cross_encoder', 'search', 'rerank', 'candidates', 'candidates', {
   url: z.string().min(1), model: z.string().min(1).optional(), format: choice(['cohere', 'tei'], 'cohere'),
   api_key_env: z.string().min(1).optional(), candidates: integer(1, 100, 20), max_chars: integer(1, 100000, 2000),
+  original_percent: z.number().int().min(0).max(100).optional(), match_window: z.boolean().optional(),
 }, 'Reorder the top candidates with a reranking model behind a rerank endpoint (Cohere or Jina /v1/rerank, or TEI /rerank) while keeping their original ranges.',
 (input, args, ctx) => ctx.rerank(input, args), { external: true, deterministic: false, requires: ['rerank endpoint'] });
-register('context.assemble', 'search', 'context', 'candidates', 'context', {
+const contextArgs = {
   budget_chars: integer(1, 1000000, 4000),
   retrieval: choice(['fill_budget', 'top_k'], 'fill_budget'),
   max_candidates: integer(1, 100, 100),
   merge_overlaps: z.boolean().default(true),
   truncate_last: z.boolean().default(true),
   include_headings: z.boolean().default(true),
+  focus_code: z.boolean().optional(),
+  code_ranges: z.number().int().min(1).max(6).optional(),
   expand_lines: z.number().int().min(0).max(1000).optional(),
   expand_section_chars: z.number().int().min(1).max(1000000).optional(),
-}, 'Assemble source excerpts within the character budget, optionally widening each to the section it is in when the section has at most expand_section_chars characters, or else by expand_lines lines around it.',
+};
+register('context.assemble', 'search', 'context', 'candidates', 'context', contextArgs, 'Assemble source excerpts within the character budget, optionally widening each to the section it is in when the section has at most expand_section_chars characters, or else by expand_lines lines around it.',
 (input, args, ctx) => ctx.assemble(input, args));
+register('query.feedback', 'search', 'retrieval', 'query', 'candidates', {
+  top_k: integer(1, 100, 10), documents: integer(1, 10, 3), terms: integer(1, 16, 4), original_weight: integer(1, 100, 3), weight
+}, 'Fuse the original keyword search with terms from its leading documents.', (input, args, ctx) => ctx.retrieve(input, args), { requires: ['index.keyword'] });
+register('retrieval.bm25f', 'search', 'retrieval', 'query', 'candidates', {
+  top_k: integer(1, 100, 10), k1: z.number().min(0.01).max(10).default(1.2), b: z.number().min(0).max(1).default(0.75), title_weight: z.number().min(0).max(100).default(2), weight
+}, 'Score title and body term frequencies with field length normalization and shared BM25 saturation.', (input, args, ctx) => ctx.retrieve(input, args), { requires: ['index.keyword'] });
+register('retrieval.references', 'search', 'retrieval', 'query', 'candidates', {
+  top_k: integer(1, 100, 10), kind: choice(['any', 'call', 'import'], 'any'), weight
+}, 'Find exact identifier references, optionally restricted to calls or imports, in keyword candidates.', (input, args, ctx) => ctx.retrieve(input, args), { requires: ['index.keyword'] });
+register('fusion.weighted', 'search', 'fusion', 'candidates', 'candidates', {}, 'Sum per-list normalized scores, retaining the strongest passage per document.', (input, args, ctx) => ctx.fuse(input, args));
+register('fusion.dynamic', 'search', 'fusion', 'candidates', 'candidates', {
+  lexical_boost: integer(1, 10, 2)
+}, 'Boost lexical retrieval for identifier-like queries before weighted document fusion.', (input, args, ctx) => ctx.fuse(input, args));
+register('rerank.code_locality', 'search', 'rerank', 'candidates', 'candidates', {
+  candidates: integer(1, 100, 30), lines: integer(1, 50, 5), boost: integer(1, 100, 5)
+}, 'Promote code passages matching distinct identifiers within a short span of lines.', (input, args, ctx) => ctx.rerank(input, args));
+register('context.code_focus', 'search', 'context', 'candidates', 'context', {
+  ...contextArgs, radius: integer(0, 100, 4)
+}, 'Focus excerpts on matching code lines and prefer complementary identifier matches in MCP.', (input, args, ctx) => ctx.assemble(input, args));
+register('context.adaptive', 'search', 'context', 'candidates', 'context', {
+  ...contextArgs, min_percent: integer(1, 100, 50), full_at: integer(1, 100, 8)
+}, 'Scale the context budget by the number of distinct candidate documents.', (input, args, ctx) => ctx.assemble(input, args));
 register('answer.generate', 'ask', 'answer', 'context', 'response', {
   model: z.string().min(1).default('answerer'), cite: z.boolean().default(true),
   on_no_evidence: choice(['decline'], 'decline'),

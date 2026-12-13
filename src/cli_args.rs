@@ -87,7 +87,7 @@ pub const COMMANDS: [(&str, &str); 38] = [
     ),
     (
         "dictionary",
-        "nest dictionary suggest [--report <ref>] | nest dictionary add <file> --config <candidate> [--project <directory>] [--json]",
+        "nest dictionary suggest [--report <ref>] | nest dictionary add <file> --config <candidate> [--project <directory>] [--json]\n  nest dictionary extract --corpus --output <new.yaml> [--project <directory>] [--json]\n  nest dictionary extract --model <chat-name> --output <new.yaml> [--report <dev-ref>] [--project <directory>] [--json]",
     ),
     (
         "evidence-map",
@@ -144,7 +144,7 @@ pub const COMMANDS: [(&str, &str); 38] = [
     ),
     (
         "optimize",
-        "nest optimize <instruction> [--name <name>] [--project <directory>] [--json]",
+        "nest optimize <instruction> [--name <name>] [--project <directory>] [--json]\n  nest optimize dictionary <rules.yaml> --output <new.yaml> [--config <base.yaml>] [--limit <rules>] [--metric <score>] [--project <directory>] [--json]\n  nest optimize inspect [--project <directory>] [--json]\n  nest optimize <validate|plan> <instruction> [--project <directory>] [--json]",
     ),
     (
         "results",
@@ -360,8 +360,11 @@ fn staged_help(command: &str) -> Option<&'static str> {
         "search" => {
             "With a configuration file written as lists of modules, --index takes the name of an\nindex, its version number, or a name an index is served under (default: default, the\nlatest), and only --limit applies besides."
         }
+        "dictionary" => {
+            "extract --corpus mines aliases from all indexed documents locally. extract --model sends up to 12 excerpts (1,000 characters each) of the current build to the named chat model. With --report it sends up to 12 missed development questions and corresponding evidence excerpts in batches of 4 from that report’s build instead. It writes a new YAML candidate with spelling and synonym rules for review. Existing files and the active build stay unchanged."
+        }
         "optimize" => {
-            "The instruction names a base configuration and what to vary. Every combination of one\noption for each axis is a trial, and the base is trial 000:\n\n  optimize:\n    base: KnowledgeNestfile.yaml\n    vary:\n      - name: chunking\n        options:\n          as-is: {}                       # the base as it is\n          length:\n            transform:\n              - chunk.length: { unit: characters, size: [200, 800], overlap: 40 }\n      - name: search\n        options:\n          top10: {}\n          top5:\n            search:\n              - retrieval.keyword: { top_k: 5 }\n    eval: { data: default, split: dev, metric: recall }\n    limit: { candidates: 20 }\n\nAn option replaces the sections it names: transform, index or search. A list as the\nvalue of an argument is one trial for each value. The base is built first with nest\nbuild. The trials are named <name>/<number>; see them with nest results <name>.\n\nWith search: random or search: tpe, the trials are chosen one after the other, as many as\nlimit.candidates says, instead of every combination. tpe chooses each from the results\nso far. A value can then be a range of whole numbers, with log: true for sizes:\n\n    search: tpe\n    seed: 1                               # the same seed gives the same trials\n    ...\n              - chunk.length: { unit: characters, size: { int: [100, 1600], log: true } }\n\nTrials are compared by recall, and by MRR (mean reciprocal rank) when the recall is the\nsame."
+            "dictionary evaluates rules on dev, retaining strict improvements and checking each retained rule again by removal. The default is 10 rules and ndcg@10 when available.\nFor a project made by nest init, inspect describes the configured modules, models and dev data.\nvalidate checks a grid and plan shows its trials and rebuilds without running them.\n\nThe instruction names a base configuration and what to vary. Every combination of one\noption for each axis is a trial, and the base is trial 000:\n\n  optimize:\n    base: KnowledgeNestfile.yaml\n    vary:\n      - name: chunking\n        options:\n          as-is: {}                       # the base as it is\n          length:\n            transform:\n              - chunk.length: { unit: characters, size: [200, 800], overlap: 40 }\n      - name: search\n        options:\n          top10: {}\n          top5:\n            search:\n              - retrieval.keyword: { top_k: 5 }\n    eval: { data: default, split: dev, metric: recall }\n    limit: { candidates: 20 }\n\nAn option replaces the sections it names: transform, index or search. A list as the\nvalue of an argument is one trial for each value. The base is built first with nest\nbuild. The trials are named <name>/<number>; see them with nest results <name>.\n\nWith search: random or search: tpe, the trials are chosen one after the other, as many as\nlimit.candidates says, instead of every combination. tpe chooses each from the results\nso far. A value can then be a range of whole numbers, with log: true for sizes:\n\n    search: tpe\n    seed: 1                               # the same seed gives the same trials\n    ...\n              - chunk.length: { unit: characters, size: { int: [100, 1600], log: true } }\n\nTrials are compared by recall, and by MRR (mean reciprocal rank) when the recall is the\nsame.\n\nOn a project made by nest init, build the base first. Search trials reuse that build.\nChanging transform or index builds a candidate from the saved source or chunks without\nswitching the active build. measure lists evaluations in order. goal ranks the trials:\n\n    measure:\n      own: { data: default, split: dev }\n      mldr: { project: ../mldr }          # another project, with its own build\n    goal:\n      main: mldr.ndcg@10\n      tie: own.evidence_recall@context\n      keep: { own.evidence_recall@context: { drop: 0.01 } }\n\nA drop beyond the allowed amount skips the remaining measures for that trial. The trials\nare written to .knowledge-nest/trials/<name>/results.json."
         }
         "results" => {
             "Without a name: every evaluation result, the best first. With the name or version of a\nresult: its cases, the missed ones first. With the name of an optimization: its trials."
@@ -529,7 +532,15 @@ fn options(command: &str) -> Vec<(&'static str, Kind)> {
     {
         options.push(("config", String));
     }
+    if command == "optimize" {
+        for key in ["output", "config", "limit", "metric"] {
+            options.push((key, String));
+        }
+    }
     if command == "dictionary" {
+        options.push(("corpus", Boolean));
+        options.push(("model", String));
+        options.push(("output", String));
         options.push(("report", String));
     }
     if ["search", "ask", "eval", "evidence-map"].contains(&command) {

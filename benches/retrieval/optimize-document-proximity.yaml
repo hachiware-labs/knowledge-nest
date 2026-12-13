@@ -1,0 +1,28 @@
+# Compare local character overlap on a Lindera build with dev document judgments.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: proximity
+      options:
+        previous:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: both, terms: 3, max_queries: 4 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 4 }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        focus:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: both, terms: [5, 9], max_queries: 4 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: [1, 4] }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        expanded:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: both, terms: 3, max_queries: 4 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 4 }
+            - rerank.proximity: { unit: bigram, window: [120, 800], candidates: 30, boost: [1, 3] }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.mrr@10

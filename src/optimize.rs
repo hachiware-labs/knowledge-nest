@@ -14,6 +14,10 @@
 //!
 //! Not here yet: options that rewrite `extract`, limits other than the number of trials, and
 //! measures other than recall and MRR.
+//!
+//! `optimize_measured` chooses trials the same way, and has them measured by `Measure`s instead
+//! of running them on the store (docs/eval.md 12.2).
+//! `nest optimize` uses it for a project made by `nest init`, whose build is there to search.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -23,6 +27,7 @@ use serde_json::{Map, Value, json};
 use yaml_rust2::Yaml;
 
 use crate::assess::Report;
+use crate::measure::{Goal, Measure, Measurement, Sections, Trial, Values, join};
 use crate::pipeline::{LATEST, RunRequest, run};
 use crate::records::object_id;
 use crate::settings::{SECTIONS, Settings, document, entries, plain_name, section};
@@ -241,6 +246,9 @@ struct Instruction {
     limit: Option<usize>,
     search: Search,
     seed: u64,
+    /// The measures by name, as written: `{ data, split, project, build }` each.
+    measure: Vec<(String, Value)>,
+    goal: Option<Value>,
 }
 
 fn refused(reason: impl Into<String>) -> StoreError {
@@ -449,6 +457,27 @@ fn instruction(source: &str) -> StoreResult<Instruction> {
             "seed is for search: random or tpe. search: grid tries every combination in order.",
         ));
     }
+    let measure = match &root["measure"] {
+        Yaml::BadValue => Vec::new(),
+        yaml => {
+            let measure = entries(yaml).map_err(|_| {
+                refused("measure is a mapping of names to { data, split, project, build }.")
+            })?;
+            if measure.is_empty() {
+                return Err(refused("measure names no measure."));
+            }
+            measure
+        }
+    };
+    let goal = match &root["goal"] {
+        Yaml::BadValue => None,
+        yaml => Some(Value::Object(
+            entries(yaml)
+                .map_err(|_| refused("goal is a mapping with main, and tie and keep if needed."))?
+                .into_iter()
+                .collect(),
+        )),
+    };
     Ok(Instruction {
         base: text(&root["base"], "base configuration")?,
         axes,
@@ -457,6 +486,8 @@ fn instruction(source: &str) -> StoreResult<Instruction> {
         limit,
         search,
         seed,
+        measure,
+        goal,
     })
 }
 
@@ -888,6 +919,71 @@ impl Space {
     }
 }
 
+/// What a random or TPE search tries next: the value of each parameter, the option chosen on
+/// each axis with its label, and the sections they give. `history` gives the values a parameter
+/// had in the trials so far, the best trial first.
+fn draw(
+    axes: &[Axis],
+    space: &Space,
+    history: &dyn Fn(usize) -> Vec<Picked>,
+    method: Method,
+    random: &mut Random,
+    tried: &[Tried],
+) -> Drawn {
+    let mut next = None;
+    for draw in 0..REDRAWS {
+        let mut picked = Vec::new();
+        let mut choices = Vec::new();
+        let mut rewrites = Vec::new();
+        for (at, axis) in axes.iter().enumerate() {
+            let parameter = space.axes[at];
+            let Picked::Choice(option) = suggest(
+                &space.domains[parameter],
+                &history(parameter),
+                method,
+                random,
+            ) else {
+                unreachable!("the option of an axis is a choice");
+            };
+            picked.push((parameter, Picked::Choice(option)));
+            let chosen = &axis.choices[option];
+            let mut values = Vec::new();
+            for (place, parameter) in chosen.places.iter().zip(&space.places[at][option]) {
+                let value = suggest(
+                    &space.domains[*parameter],
+                    &history(*parameter),
+                    method,
+                    random,
+                );
+                picked.push((*parameter, value));
+                values.push(match (&place.slot, value) {
+                    (Slot::Values(given), Picked::Choice(index)) => given[index].clone(),
+                    (_, Picked::Int(value)) => json!(value),
+                    (Slot::Range { low, .. }, Picked::Choice(_)) => json!(low),
+                });
+            }
+            let (label, sections) = chosen.written(&values);
+            choices.push((axis.name.clone(), label));
+            rewrites.push(sections);
+        }
+        // A trial that was tried already gives nothing new: it is drawn again, a few times, and
+        // taken as it is when nothing else comes.
+        let again = tried.iter().any(|tried| tried.sections == rewrites);
+        next = Some((picked, choices, rewrites));
+        if !again || draw + 1 == REDRAWS {
+            break;
+        }
+    }
+    next.expect("REDRAWS is above zero")
+}
+
+/// What `draw` gives: the parameters, the choices and the sections of a trial.
+type Drawn = (
+    Vec<(usize, Picked)>,
+    Vec<(String, String)>,
+    Vec<Map<String, Value>>,
+);
+
 /// Writes a configuration file for each trial of an instruction and runs them one after the
 /// other.
 ///
@@ -902,6 +998,11 @@ pub fn optimize(store: &Store, request: &OptimizeRequest<'_>) -> StoreResult<Opt
         ));
     }
     let instruction = instruction(request.instruction)?;
+    if !instruction.measure.is_empty() || instruction.goal.is_some() {
+        return Err(refused(
+            "measure and goal work with a project made by nest init, whose build is measured as it is (docs/eval.md 12.2).",
+        ));
+    }
     let base_text = std::fs::read_to_string(request.project.join(&instruction.base))
         .map_err(|error| refused(format!("{} cannot be read: {error}", instruction.base)))?;
     let base = Settings::parse(&base_text).map_err(refused)?;
@@ -1114,53 +1215,14 @@ pub fn optimize(store: &Store, request: &OptimizeRequest<'_>) -> StoreResult<Opt
                     })
                     .collect()
             };
-            let mut next = None;
-            for draw in 0..REDRAWS {
-                let mut picked = Vec::new();
-                let mut choices = Vec::new();
-                let mut rewrites = Vec::new();
-                for (at, axis) in instruction.axes.iter().enumerate() {
-                    let parameter = space.axes[at];
-                    let Picked::Choice(option) = suggest(
-                        &space.domains[parameter],
-                        &history(parameter),
-                        method,
-                        &mut random,
-                    ) else {
-                        unreachable!("the option of an axis is a choice");
-                    };
-                    picked.push((parameter, Picked::Choice(option)));
-                    let chosen = &axis.choices[option];
-                    let mut values = Vec::new();
-                    for (place, parameter) in chosen.places.iter().zip(&space.places[at][option]) {
-                        let value = suggest(
-                            &space.domains[*parameter],
-                            &history(*parameter),
-                            method,
-                            &mut random,
-                        );
-                        picked.push((*parameter, value));
-                        values.push(match (&place.slot, value) {
-                            (Slot::Values(given), Picked::Choice(index)) => given[index].clone(),
-                            (_, Picked::Int(value)) => json!(value),
-                            (Slot::Range { low, .. }, Picked::Choice(_)) => json!(low),
-                        });
-                    }
-                    let (label, sections) = chosen.written(&values);
-                    choices.push((axis.name.clone(), label));
-                    rewrites.push(sections);
-                }
-                // A trial that was tried already gives nothing new: it is drawn again, a few
-                // times, and taken as it is when nothing else comes.
-                let again = tried.iter().any(|tried| tried.sections == rewrites);
-                next = Some((picked, choices, rewrites));
-                if !again || draw + 1 == REDRAWS {
-                    break;
-                }
-            }
-            let Some((picked, choices, rewrites)) = next else {
-                break;
-            };
+            let (picked, choices, rewrites) = draw(
+                &instruction.axes,
+                &space,
+                &history,
+                method,
+                &mut random,
+                &tried,
+            );
             let mut candidate = ground.candidate(number, choices, &rewrites);
             write(request.project, &candidate)?;
             draft.save(candidate.config.as_bytes())?;
@@ -1185,4 +1247,538 @@ pub fn optimize(store: &Store, request: &OptimizeRequest<'_>) -> StoreResult<Opt
         candidates,
         record,
     })
+}
+
+/// What an instruction for `optimize_measured` says besides what to vary.
+#[derive(Debug)]
+pub struct MeasuredInstruction {
+    /// The base configuration file, from the project.
+    pub base: String,
+    /// The measures by name, as written. Empty when the instruction names none.
+    pub measure: Vec<(String, Value)>,
+    pub goal: Option<Value>,
+    /// `eval.data` and `eval.split`, which say how the base is measured when no measure is named.
+    pub data: Option<String>,
+    pub split: Option<String>,
+}
+
+/// Reads what an instruction says besides what to vary.
+pub fn measured_instruction(source: &str) -> StoreResult<MeasuredInstruction> {
+    let instruction = instruction(source)?;
+    Ok(MeasuredInstruction {
+        base: instruction.base,
+        measure: instruction.measure,
+        goal: instruction.goal,
+        data: instruction.data,
+        split: instruction.split,
+    })
+}
+
+/// A trial of `optimize_measured` and what its measures gave.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measured {
+    /// Zero is the base.
+    pub number: usize,
+    pub name: String,
+    pub choices: Vec<(String, String)>,
+    /// Replacements for transform, index and search.
+    pub sections: Sections,
+    pub state: State,
+    /// The values of every measure, by `<measure>.<value>`.
+    pub values: Values,
+    /// The report of each measure.
+    pub reports: BTreeMap<String, String>,
+    /// Build ID per project, including candidates that were never activated.
+    pub builds: BTreeMap<String, String>,
+    /// Why the goal leaves the trial out, though it was measured.
+    pub left_out: Option<String>,
+    pub elapsed_ms: Option<u64>,
+}
+
+/// What `optimize_measured` says while it runs.
+pub enum MeasuredEvent<'a> {
+    Trial {
+        number: usize,
+        position: usize,
+        total: usize,
+        name: &'a str,
+    },
+    /// A measure gave its values for the trial, or failed.
+    Measure {
+        measure: &'a str,
+        outcome: Result<&'a Measurement, &'a str>,
+    },
+    Done {
+        trial: &'a Measured,
+    },
+}
+
+pub struct MeasuredRequest<'a> {
+    pub instruction: &'a str,
+    pub goal: &'a Goal,
+    /// Hears what is going on, and gets the trials so far after each one.
+    pub progress: &'a mut dyn FnMut(&MeasuredEvent<'_>, &[Measured]),
+}
+
+impl Measured {
+    fn new(number: usize, choices: Vec<(String, String)>, sections: Sections) -> Self {
+        let name = if number == 0 {
+            "base".to_owned()
+        } else {
+            choices
+                .iter()
+                .map(|(axis, label)| format!("{axis}={label}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        Self {
+            number,
+            name,
+            choices,
+            sections,
+            state: State::Pending,
+            values: Values::new(),
+            reports: BTreeMap::new(),
+            builds: BTreeMap::new(),
+            left_out: None,
+            elapsed_ms: None,
+        }
+    }
+
+    /// Whether the goal can rank the trial: measured, and not left out.
+    pub(crate) fn ranked(&self) -> bool {
+        self.state == State::Evaluated && self.left_out.is_none()
+    }
+}
+
+/// The order of the results: the trials the goal ranks first, the best first; then the others in
+/// their order.
+pub fn measured_order(goal: &Goal, a: &Measured, b: &Measured) -> std::cmp::Ordering {
+    match (a.ranked(), b.ranked()) {
+        (true, true) => goal.order(&a.values, &b.values),
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => std::cmp::Ordering::Equal,
+    }
+    .then(a.number.cmp(&b.number))
+}
+
+/// The sections replaced by the chosen options, after expanding their parameters.
+fn trial_sections(sections: &[Map<String, Value>]) -> StoreResult<Sections> {
+    let mut result = Sections::new();
+    for changes in sections {
+        for (name, value) in changes {
+            result.insert(name.clone(), section(name, value).map_err(refused)?.steps);
+        }
+    }
+    Ok(result)
+}
+
+/// Measures in instruction order until a keep rule excludes the trial. True on failure.
+fn measure_one(
+    measures: &mut [Box<dyn Measure + '_>],
+    goal: &Goal,
+    base: Option<&Values>,
+    trial: &mut Measured,
+    progress: &mut dyn FnMut(&MeasuredEvent<'_>, &[Measured]),
+) -> bool {
+    let started = Instant::now();
+    for measure in measures.iter_mut() {
+        let outcome = measure.measure(&Trial {
+            number: trial.number,
+            sections: &trial.sections,
+        });
+        let name = measure.name().to_owned();
+        progress(
+            &MeasuredEvent::Measure {
+                measure: &name,
+                outcome: outcome.as_ref().map_err(String::as_str),
+            },
+            &[],
+        );
+        match outcome {
+            Ok(measurement) => {
+                join(&mut trial.values, &name, &measurement);
+                if let Some(build) = measurement.build {
+                    trial.builds.insert(name.clone(), build);
+                }
+                if let Some(report) = measurement.report {
+                    trial.reports.insert(name, report);
+                }
+                trial.left_out = base.and_then(|base| goal.early_rejection(base, &trial.values));
+                if trial.left_out.is_some() {
+                    break;
+                }
+            }
+            Err(reason) => {
+                trial.state = State::Failed(format!("{name}: {reason}"));
+                trial.elapsed_ms = Some(started.elapsed().as_millis() as u64);
+                return true;
+            }
+        }
+    }
+    trial.elapsed_ms = Some(started.elapsed().as_millis() as u64);
+    if trial.left_out.is_none()
+        && let Err(reason) = goal.check(&trial.values)
+    {
+        trial.state = State::Failed(reason);
+        return true;
+    }
+    trial.state = State::Evaluated;
+    false
+}
+
+fn expand_grid(instruction: &Instruction, trials: &mut Vec<Measured>) -> StoreResult<()> {
+    let variants = instruction
+        .axes
+        .iter()
+        .map(|axis| {
+            axis.choices
+                .iter()
+                .map(Choice::variants)
+                .collect::<StoreResult<Vec<_>>>()
+                .map(|variants| variants.into_iter().flatten().collect::<Vec<_>>())
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+    let counts: Vec<usize> = variants.iter().map(Vec::len).collect();
+    for chosen in combinations(&counts) {
+        let picked: Vec<&(String, Map<String, Value>)> = variants
+            .iter()
+            .zip(chosen)
+            .map(|(axis, variant)| &axis[variant])
+            .collect();
+        let choices = instruction
+            .axes
+            .iter()
+            .zip(&picked)
+            .map(|(axis, (label, _))| (axis.name.clone(), label.clone()))
+            .collect();
+        let sections: Vec<Map<String, Value>> = picked
+            .iter()
+            .map(|(_, sections)| sections.clone())
+            .collect();
+        let number = trials.len();
+        trials.push(Measured::new(number, choices, trial_sections(&sections)?));
+    }
+    if let Some(limit) = instruction.limit {
+        for trial in trials.iter_mut().skip(limit.saturating_add(1)) {
+            trial.state = State::Skipped(format!("The limit of {limit} candidates was reached."));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "node")]
+pub(crate) fn preview_grid(source: &str) -> StoreResult<Vec<Measured>> {
+    let parsed = instruction(source)?;
+    if parsed.search != Search::Grid {
+        return Err(refused(
+            "Preview supports grid only. Random and TPE trials are selected during execution.",
+        ));
+    }
+    let mut trials = vec![Measured::new(0, Vec::new(), Sections::new())];
+    expand_grid(&parsed, &mut trials)?;
+    Ok(trials)
+}
+
+/// Chooses the trials of an instruction as `optimize` does, and has `measures` measure each one
+/// (docs/eval.md 12.2). The base is measured first; a
+/// trial whose measures fail is recorded with the reason and the next one goes on.
+pub fn optimize_measured(
+    request: &mut MeasuredRequest<'_>,
+    measures: &mut [Box<dyn Measure + '_>],
+) -> StoreResult<Vec<Measured>> {
+    let instruction = instruction(request.instruction)?;
+    let goal = request.goal;
+    let mut trials = vec![Measured::new(0, Vec::new(), Sections::new())];
+    let mut failures = 0;
+    let too_many = || format!("{FAILURES} trials in a row failed, so the rest were not tried.");
+    let progress = &mut *request.progress;
+    let mut run = |trials: &mut Vec<Measured>, at: usize, position: usize, total: usize| {
+        if at != 0 && !goal.keep.is_empty() && trials[0].state != State::Evaluated {
+            trials[at].state =
+                State::Skipped("The base failed, so goal.keep cannot be checked.".into());
+            return false;
+        }
+        progress(
+            &MeasuredEvent::Trial {
+                number: trials[at].number,
+                position,
+                total,
+                name: &trials[at].name,
+            },
+            trials,
+        );
+        let base =
+            (at != 0 && trials[0].state == State::Evaluated).then(|| trials[0].values.clone());
+        let failed = measure_one(measures, goal, base.as_ref(), &mut trials[at], progress);
+        progress(&MeasuredEvent::Done { trial: &trials[at] }, trials);
+        failed
+    };
+    match instruction.search {
+        Search::Grid => {
+            expand_grid(&instruction, &mut trials)?;
+            let order: Vec<usize> = (0..trials.len())
+                .filter(|at| trials[*at].state == State::Pending)
+                .collect();
+            let total = order.len();
+            for (position, at) in order.into_iter().enumerate() {
+                if failures >= FAILURES {
+                    trials[at].state = State::Skipped(too_many());
+                    continue;
+                }
+                let failed = run(&mut trials, at, position + 1, total);
+                failures = if failed { failures + 1 } else { 0 };
+            }
+        }
+        Search::Random | Search::Tpe => {
+            let limit = instruction.limit.unwrap_or(1);
+            let total = limit + 1;
+            let method = match instruction.search {
+                Search::Tpe => Method::Tpe {
+                    startup: (limit / 3).clamp(3, 10),
+                },
+                Search::Random | Search::Grid => Method::Random,
+            };
+            let space = Space::new(&instruction.axes);
+            let mut random = Random::new(instruction.seed);
+            let mut tried: Vec<Tried> = Vec::new();
+            if run(&mut trials, 0, 1, total) {
+                if !goal.keep.is_empty() {
+                    return Ok(trials);
+                }
+                failures += 1;
+            }
+            for number in 1..=limit {
+                if failures >= FAILURES {
+                    break;
+                }
+                let mut ranked: Vec<&Tried> = tried.iter().collect();
+                ranked.sort_by(|a, b| measured_order(goal, &trials[a.number], &trials[b.number]));
+                let history = |parameter: usize| -> Vec<Picked> {
+                    ranked
+                        .iter()
+                        .filter_map(|tried| {
+                            tried
+                                .picked
+                                .iter()
+                                .find(|(at, _)| *at == parameter)
+                                .map(|(_, value)| *value)
+                        })
+                        .collect()
+                };
+                let (picked, choices, rewrites) = draw(
+                    &instruction.axes,
+                    &space,
+                    &history,
+                    method,
+                    &mut random,
+                    &tried,
+                );
+                trials.push(Measured::new(number, choices, trial_sections(&rewrites)?));
+                let failed = run(&mut trials, number, number + 1, total);
+                failures = if failed { failures + 1 } else { 0 };
+                tried.push(Tried {
+                    number,
+                    picked,
+                    sections: rewrites,
+                });
+            }
+            if failures >= FAILURES {
+                trials.push(Measured {
+                    state: State::Skipped(too_many()),
+                    ..Measured::new(trials.len(), Vec::new(), Sections::new())
+                });
+            }
+        }
+    }
+    Ok(trials)
+}
+
+#[cfg(test)]
+mod measured_tests {
+    use super::*;
+
+    /// A measure whose value is the weight of retrieval.vector, so the best trial is the
+    /// heaviest; the base gives 1.
+    struct Weight {
+        seen: Vec<usize>,
+    }
+
+    impl Measure for Weight {
+        fn name(&self) -> &str {
+            "own"
+        }
+
+        fn measure(&mut self, trial: &Trial<'_>) -> Result<Measurement, String> {
+            self.seen.push(trial.number);
+            let weight = trial
+                .sections
+                .get("search")
+                .and_then(|steps| steps.iter().find(|step| step.name == "retrieval.vector"))
+                .and_then(|step| step.args.get("weight"))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0);
+            if weight == 3.0 {
+                return Err("weight 3 fails".into());
+            }
+            Ok(Measurement {
+                values: [
+                    ("ndcg@10".to_owned(), weight / 10.0),
+                    ("recall".to_owned(), 1.0 - weight / 10.0),
+                ]
+                .into_iter()
+                .collect(),
+                report: Some(format!("report-{}", trial.number)),
+                build: None,
+            })
+        }
+    }
+
+    const INSTRUCTION: &str = "optimize:\n  base: KnowledgeNestfile.yaml\n  vary:\n    - name: fusion\n      options:\n        rrf:\n          search:\n            - retrieval.keyword: { top_k: 100 }\n            - retrieval.vector: { model: ruri, top_k: 100, weight: [2, 3, 4] }\n            - fusion.rrf: { k: 60 }\n";
+
+    #[test]
+    fn measures_each_search_and_ranks_by_the_goal() {
+        let goal = Goal::parse(&json!({
+            "main": "own.ndcg@10",
+            "keep": { "own.recall": { "drop": 0.25 } },
+        }))
+        .unwrap();
+        let mut events = Vec::new();
+        let mut progress = |event: &MeasuredEvent<'_>, _: &[Measured]| {
+            if let MeasuredEvent::Done { trial } = event {
+                events.push(trial.number);
+            }
+        };
+        let mut measures: Vec<Box<dyn Measure>> = vec![Box::new(Weight { seen: Vec::new() })];
+        let trials = optimize_measured(
+            &mut MeasuredRequest {
+                instruction: INSTRUCTION,
+                goal: &goal,
+                progress: &mut progress,
+            },
+            &mut measures,
+        )
+        .unwrap();
+        assert_eq!(events, [0, 1, 2, 3]);
+        assert_eq!(trials[1].name, "fusion=rrf(weight=2)");
+        assert_eq!(trials[1].values["own.ndcg@10"], 0.2);
+        assert_eq!(trials[1].reports["own"], "report-1");
+        assert!(
+            matches!(&trials[2].state, State::Failed(reason) if reason == "own: weight 3 fails")
+        );
+        // Weight 4 drops recall from 0.9 to 0.6, more than 0.25.
+        assert!(trials[3].left_out.is_some());
+        let mut order: Vec<&Measured> = trials.iter().collect();
+        order.sort_by(|a, b| measured_order(&goal, a, b));
+        let numbers: Vec<usize> = order.iter().map(|trial| trial.number).collect();
+        assert_eq!(numbers, [1, 0, 2, 3]);
+    }
+
+    #[test]
+    fn skips_later_measures_only_after_a_known_drop() {
+        struct Later;
+        impl Measure for Later {
+            fn name(&self) -> &str {
+                "later"
+            }
+            fn measure(&mut self, trial: &Trial<'_>) -> Result<Measurement, String> {
+                assert!(trial.number <= 1);
+                Ok(Measurement {
+                    values: [("score".into(), 1.0)].into(),
+                    report: Some("later-report".into()),
+                    build: None,
+                })
+            }
+        }
+        let goal = Goal::parse(&json!({
+            "main": "later.score",
+            "keep": { "later.score": { "drop": 0 }, "own.recall": { "drop": 0.1 } }
+        }))
+        .unwrap();
+        let trials = optimize_measured(
+            &mut MeasuredRequest {
+                instruction: INSTRUCTION,
+                goal: &goal,
+                progress: &mut |_, _| {},
+            },
+            &mut [Box::new(Weight { seen: Vec::new() }), Box::new(Later)],
+        )
+        .unwrap();
+        assert!(trials[0].ranked());
+        assert!(trials[1].ranked()); // Exactly at the allowed drop.
+        assert_eq!(trials[1].values["later.score"], 1.0);
+        assert!(matches!(trials[2].state, State::Failed(_)));
+        let rejected = &trials[3];
+        assert!(!rejected.ranked());
+        assert!(rejected.left_out.as_ref().unwrap().contains("own.recall"));
+        assert_eq!(rejected.reports["own"], "report-3");
+        assert!(!rejected.values.contains_key("later.score"));
+        assert!(!rejected.reports.contains_key("later"));
+    }
+
+    #[test]
+    fn cannot_rank_without_the_base_for_keep() {
+        let goal = Goal::parse(&json!({
+            "main": "own.ndcg@10", "keep": { "own.missing": { "drop": 0 } }
+        }))
+        .unwrap();
+        let trials = optimize_measured(
+            &mut MeasuredRequest {
+                instruction: INSTRUCTION,
+                goal: &goal,
+                progress: &mut |_, _| {},
+            },
+            &mut [Box::new(Weight { seen: Vec::new() })],
+        )
+        .unwrap();
+        assert!(matches!(trials[0].state, State::Failed(_)));
+        for trial in &trials[1..] {
+            assert!(matches!(trial.state, State::Skipped(_)));
+            assert!(trial.values.is_empty());
+        }
+    }
+
+    #[test]
+    fn expands_transform_and_search_in_one_trial() {
+        let instruction = INSTRUCTION.replace("          search:", "          transform:\n            - chunk.length: { size: [400, 800] }\n          search:");
+        let goal = Goal::parse(&json!({"main":"own.ndcg@10"})).unwrap();
+        let trials = optimize_measured(
+            &mut MeasuredRequest {
+                instruction: &instruction,
+                goal: &goal,
+                progress: &mut |_, _| {},
+            },
+            &mut [Box::new(Weight { seen: Vec::new() })],
+        )
+        .unwrap();
+        assert!(trials[0].sections.is_empty());
+        assert_eq!(trials.len(), 7);
+        for size in [400, 800] {
+            assert_eq!(
+                trials[1..]
+                    .iter()
+                    .filter(|t| t.sections["transform"][0].args["size"] == size
+                        && t.sections.contains_key("search"))
+                    .count(),
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn reads_measure_and_goal() {
+        let text = format!(
+            "{INSTRUCTION}  measure:\n    own: {{ data: default, split: dev }}\n    mldr: {{ project: ../mldr }}\n  goal:\n    main: mldr.ndcg@10\n"
+        );
+        let read = measured_instruction(&text).unwrap();
+        assert_eq!(read.base, "KnowledgeNestfile.yaml");
+        let names: Vec<&str> = read.measure.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["own", "mldr"]);
+        assert_eq!(read.measure[1].1["project"], "../mldr");
+        assert_eq!(
+            Goal::parse(read.goal.as_ref().unwrap()).unwrap().main,
+            "mldr.ndcg@10"
+        );
+    }
 }

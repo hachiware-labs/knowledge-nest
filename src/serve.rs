@@ -355,7 +355,14 @@ impl Serving {
             plan.iter()
                 .any(|module| names.contains(&string_field(module, "use").unwrap_or_default()))
         };
-        let uses_keyword = uses(&["retrieval.keyword"]);
+        let uses_keyword = uses(&[
+            "retrieval.keyword",
+            "retrieval.multi_query",
+            "retrieval.outline",
+            "query.feedback",
+            "retrieval.bm25f",
+            "retrieval.references",
+        ]);
         let uses_vector = uses(&["retrieval.vector", "hannoy.search"]);
         let mut serving = Self {
             request,
@@ -775,9 +782,51 @@ impl McpHost for Serving {
         crate::code_tools::grep(&view, arguments, cancel)
     }
 
+    fn code_ranges(&self) -> usize {
+        crate::index_stage::items(Some(&self.request.search))
+            .iter()
+            .find_map(|m| match field(field(m, "with")?, "code_ranges") {
+                Some(ConfigValue::Number(n)) => Some(*n as usize),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    fn read_radius(&self) -> Option<usize> {
+        crate::index_stage::items(Some(&self.request.search))
+            .iter()
+            .find(|m| string_field(m, "use") == Some("context.code_focus"))
+            .and_then(|m| field(m, "with"))
+            .and_then(|a| field(a, "radius"))
+            .and_then(|v| {
+                if let ConfigValue::Number(n) = v {
+                    Some(*n as usize)
+                } else {
+                    None
+                }
+            })
+    }
+
     fn code_search(&self, arguments: &Value, cancel: &Cancellation) -> Result<String, String> {
         let view = self.code_view(cancel).map_err(|error| error.message)?;
-        let request = crate::code_tools::SearchRequest::new(&view, arguments)?;
+        let mut request = crate::code_tools::SearchRequest::new(&view, arguments)?;
+        request.code_ranges = self.code_ranges();
+        request.focus_code = request.code_ranges > 0
+            || self.read_radius().is_some()
+            || crate::index_stage::items(Some(&self.request.search))
+                .iter()
+                .filter(|m| {
+                    matches!(
+                        string_field(m, "use"),
+                        Some("context.assemble" | "context.adaptive")
+                    )
+                })
+                .any(|m| {
+                    matches!(
+                        field(m, "with").and_then(|a| field(a, "focus_code")),
+                        Some(ConfigValue::Bool(true))
+                    )
+                });
         let found = match &request.files {
             Some(files) if files.is_empty() => {
                 return Ok(crate::code_tools::no_files(&view, &request.path));

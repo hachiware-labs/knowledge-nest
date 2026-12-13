@@ -1,0 +1,16 @@
+# Code MCP with keyword and outline indexes and dev cases with quoted evidence.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: localization
+      options:
+        identifiers:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.outline: { top_k: 10, weight: [1, 2] }
+            - fusion.rrf: { k: 10 }
+            - rerank.proximity: { unit: identifier, window: 120, boost: [5, 15], candidates: 50 }
+            - context.assemble: { budget_chars: 4000, retrieval: fill_budget, max_candidates: 100 }
+  goal:
+    main: eval.evidence_recall@context
+    tie: eval.ndcg@10

@@ -1,0 +1,32 @@
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: spelling
+      options:
+        original: {}
+        keyword:
+          index:
+            - index.keyword: { tokenizer: lindera, dictionary_file: dictionary.yaml }
+            - index.vector: { model: ruri, document_prefix: "検索文書: " }
+        vector:
+          index:
+            - index.keyword: { tokenizer: lindera }
+            - index.vector: { model: ruri, document_prefix: "検索文書: ", dictionary_file: dictionary.yaml }
+        shared:
+          index:
+            - index.keyword: { tokenizer: lindera, dictionary_file: dictionary.yaml }
+            - index.vector: { model: ruri, document_prefix: "検索文書: ", dictionary_file: dictionary.yaml }
+    - name: expansion
+      options:
+        original: {}
+        synonyms:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: synonyms, dictionary_file: dictionary.yaml, max_queries: 4 }
+            - retrieval.multi_query: { top_k: 10, original_weight: 2, k: 10 }
+            - retrieval.vector: { model: ruri, query_prefix: "検索クエリ: ", top_k: 10 }
+            - fusion.rrf: { k: 60 }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.evidence_recall@context

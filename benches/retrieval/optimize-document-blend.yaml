@@ -1,0 +1,22 @@
+# Requires Lindera and a TEI-compatible local reranker on port 8080.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: ranking
+      options:
+        multi:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: both, terms: 5, max_queries: 4 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 1, long_query: trim }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        blend:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: both, terms: 5, max_queries: 4 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 1, long_query: trim }
+            - rerank.cross_encoder: { url: "http://127.0.0.1:8080/rerank", format: tei, max_chars: 180, match_window: true, candidates: 20, original_percent: [0, 25, 50, 75] }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.mrr@10

@@ -1,0 +1,74 @@
+init:
+  version: 1
+  type: mcp
+source:
+  modules:
+    - use: source.filesystem
+      with:
+        path: "${REPO}"
+        exclude:
+          - "**/{bower_components,jspm_packages}/**"
+          - "**/{.next,.nuxt,.svelte-kit,.yarn,.pnpm-store}/**"
+          - "**/*.{min.js,min.css,map}"
+          - "**/{package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml}"
+          - "**/{.venv,venv,__pycache__,site-packages}/**"
+          - "**/{.tox,.nox,.mypy_cache,.pytest_cache,.ruff_cache}/**"
+          - "**/*.egg-info/**"
+          - "**/{vendor,.bundle}/**"
+          - "**/go.sum"
+          - "**/{target,.gradle,obj}/**"
+          - "**/{Pods,Carthage,.build,DerivedData}/**"
+          - "**/{.dart_tool,.stack-work,dist-newstyle}/**"
+          - "**/{cmake-build-*,CMakeFiles}/**"
+          - "**/.terraform/**"
+          - "**/.terraform.lock.hcl"
+          - "**/{.cache,coverage,.idea}/**"
+          - "**/*.lock"
+    - use: loader.code
+    - use: loader.code
+      as: html
+      with:
+        match:
+          - "**/*.html"
+          - "**/*.htm"
+    - use: loader.auto
+      with:
+        unsupported: text
+        ocr: none
+transform:
+  modules:
+    - use: chunk.code.tree_sitter
+      with:
+        max_chars: 1600
+    - use: chunk.structure
+      with:
+        max_chars: 1600
+index:
+  modules:
+    - use: index.keyword
+      with:
+        tokenizer: code
+        user_dictionary: null
+    - use: index.outline
+search:
+  modules:
+    - use: retrieval.keyword
+      with:
+        top_k: 10
+    - use: retrieval.outline
+      with: { top_k: 10, weight: 2 }
+    - use: fusion.rrf
+      with: { k: 10 }
+    - use: rerank.proximity
+      with: { unit: identifier, candidates: 50, window: 120, boost: 15 }
+    - use: context.assemble
+      with:
+        focus_code: true
+        budget_chars: 4000
+        retrieval: fill_budget
+        max_candidates: 100
+        merge_overlaps: true
+        truncate_last: true
+        include_headings: true
+serve:
+  transport: stdio

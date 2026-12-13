@@ -1,0 +1,14 @@
+# Compare with the active code MCP build on dev questions with quoted lines.
+# This works with the keyword-only search written by nest init mcp --code.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: coverage
+      options:
+        distinct:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - rerank.code_coverage: { candidates: 50, boost: [5, 15] }
+            - context.assemble: { budget_chars: 4000, retrieval: fill_budget, max_candidates: 100 }
+  goal:
+    main: eval.evidence_recall@context

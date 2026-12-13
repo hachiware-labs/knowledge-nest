@@ -278,7 +278,7 @@ Read a place whole with knowledge.read and its ref, such as docs:fastlane/lib/fa
 - **チャンクの番号に写す。** 定義のファイルのチャンクのうち、`origin` が定義の始まる行を含むものの `Slot` を返す。番号の基準が違う索引を融合する手順（[索引の層](index.md) 11節）の、最初の例である。
 - **融合は `fusion.rrf` で行う。** `retrieval.keyword` の結果と、同じ番号で融合する。
 - **見出しは引かない。** 引くのはコードの定義だけである。Markdown の見出しの語は、`chunk.structure` がチャンクに付けた見出しとして、キーワードの索引が引く。
-- 引数は `top_k`（既定 10）である。
+- 引数は `top_k`（既定 10）と、融合で使う `weight`（既定 1）である。
 
 ## 7 設定
 
@@ -573,7 +573,7 @@ v5 の記録から見えたこと：
   - **木と grep は、ビルドごとに1回だけ索引の文書を読み、覚えておく。** 新しいビルドに替わったら読み直す。
   - **読めなかったファイルの数は、ビルドの `skipped` から数える。** RunLog の `Failed` に当たる。
 - **段1を測った（v5、[評価の層](eval.md) 7.5節）。** pinpoint の例は、`exclude` を外し、`nest init mcp --code` の設定のままで、10件すべてを作れた。エージェントは4つの道具をすべて使う。`knowledge-nest` だけで正解の hunk を当てた割合は 53.6% で、基準の 66.9% にはまだ届かない（差は揺れの中）。両方を渡すと 72.2% だった。道具の出力の形を採点に教えると、`knowledge-nest` だけで正解の hunk の 82.5% に届き、基準の 84.8% に並んだ。届いても当てられない分と、正解のファイルに届くまでの量（基準の 1.82 倍）が、段2で詰めることである。
-- **段2の `tokenizer: code` を前の仕組みに入れた。** `nest init mcp --code` は `index.keyword` に `tokenizer: code` を書く。`knowledge.search` の `path` は 8.1節の A2 で入れた。`retrieval.outline` は、要ると分かるまで入れない（8.1節の A7）。
+- **段2の `tokenizer: code` を前の仕組みに入れた。** `nest init mcp --code` は `index.keyword` に `tokenizer: code` を書く。`knowledge.search` の `path` は 8.1節の A2 で入れた。`retrieval.outline` は任意で選べる。[定義検索の比較](../benches/retrieval/optimize-code-outline.yaml)では既存の `index.outline` を使う。既定の検索設定は変更していない。
   - **部分は、識別子と同じ位置に置く。** 索引の語の並びでは、部分に印（`+`）を付け、Tantivy の語の分け方が前の語と同じ位置に置く。コードの索引は、この分け方の名前を索引の形に持つので、索引を開くときは、作ったときの `tokenizer` で開く。
   - **v6 の検索の呼び出しを投げ直すと、正解のファイルが上に来た**（`target/bench/replay-code`）。50回のうち、正解のファイルの順位が上がったのが8回、下がったのが3回で、正解のファイルの順位の逆数の平均は 0.471 から 0.532 になった。PHP の課題の `setUnitNoOverflow` を含む検索では、正解のファイルが7位から2位、4位から1位になった。届いた hunk は変わらない（v6 の実行は、もともと正解のファイルのすべてに届いていた）。
   - **段2を測った（v7、[評価の層](eval.md) 7.5節）。** どの組も各課題を3回ずつ解いた。`knowledge-nest` だけで、正解の hunk を当てた割合は 70.5% で基準の 70.2% と並び、1課題の量は基準の 0.69 倍、正解のファイルに届くまでの量は 0.38 倍、キャッシュされない入力は 0.69 倍だった。`tokenizer: code` だけの効き目は、エージェントの実行では揺れと分けられない。

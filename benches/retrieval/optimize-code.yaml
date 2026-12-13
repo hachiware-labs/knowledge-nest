@@ -1,0 +1,19 @@
+# Run on a code project with dev questions whose evidence quotes the relevant lines.
+# Keep outline navigation available in every candidate.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: definitions
+      options:
+        syntax:
+          transform:
+            - chunk.code.tree_sitter: { max_chars: [800, 1600, 2400] }
+            - chunk.structure: { max_chars: 1600 }
+    - name: identifiers
+      options:
+        terms:
+          index:
+            - index.keyword: { tokenizer: [code, lindera] }
+            - index.outline: {}
+  goal:
+    main: eval.evidence_recall@context

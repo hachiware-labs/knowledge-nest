@@ -1,0 +1,28 @@
+# Both tags must refer to dev questions on the same pre-fix repository.
+# This measures assembled evidence. Use pinpoint replay for MCP line selection.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: snippets
+      options:
+        proximity:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.outline: { top_k: 10, weight: 2 }
+            - fusion.rrf: { k: 10 }
+            - rerank.proximity: { unit: identifier, candidates: 50, window: 120, boost: 15 }
+            - context.assemble: { budget_chars: [4000, 8000], expand_lines: [0, 3, 8], max_candidates: 100 }
+        coverage:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.outline: { top_k: 10, weight: 2 }
+            - fusion.rrf: { k: 10 }
+            - rerank.code_coverage: { candidates: 50, boost: 15 }
+            - context.assemble: { budget_chars: [4000, 8000], expand_lines: [0, 3, 8], max_candidates: 100 }
+  measure:
+    files: { data: files, split: dev }
+    places: { data: places, split: dev }
+  goal:
+    main: places.evidence_recall@context
+    tie: files.ndcg@10
+    keep: { files.ndcg@10: { drop: 0 } }

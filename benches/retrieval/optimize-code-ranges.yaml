@@ -1,0 +1,22 @@
+# Use the previous search as calls.yaml. Point dev-runs.json at each configuration's scored dev logs.
+optimize:
+  base: calls.yaml
+  vary:
+    - name: locations
+      options:
+        ranges:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.outline: { top_k: 10, weight: 2 }
+            - retrieval.references: { top_k: 10, kind: call, weight: 0.25 }
+            - fusion.rrf: { k: 10 }
+            - rerank.proximity: { unit: identifier, candidates: 50, window: 120, boost: 15 }
+            - context.assemble: { code_ranges: 3, budget_chars: 8000, retrieval: fill_budget, max_candidates: 100, merge_overlaps: true, truncate_last: true, include_headings: true }
+  measure:
+    code: { data: places, split: dev, pinpoint: dev-runs.json }
+  goal:
+    main: code.grounded_recall
+    tie: code.hunk_hit_recall
+    keep:
+      code.hunk_recall: { drop: 0 }
+      code.evidence_recall@context: { drop: 0 }

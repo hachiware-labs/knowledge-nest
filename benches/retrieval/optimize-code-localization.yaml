@@ -1,0 +1,35 @@
+# For a code MCP with index.keyword and index.outline. The base stays active.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: definitions
+      options:
+        names:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.outline: { top_k: 10, weight: [0.25, 1, 2] }
+            - fusion.rrf: { k: 10 }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        coverage:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.outline: { top_k: 10, weight: [0.5, 1, 2] }
+            - fusion.rrf: { k: 10 }
+            - rerank.code_coverage: { candidates: 50, boost: [5, 15, 30] }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        proximity:
+          search:
+            - retrieval.keyword: { top_k: 10 }
+            - retrieval.outline: { top_k: 10, weight: [0.5, 1, 2] }
+            - fusion.rrf: { k: 10 }
+            - rerank.proximity: { unit: identifier, candidates: 50, window: [60, 120, 480], boost: [2, 5, 15] }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+  # Tag two dev datasets with "nest eval-data tag <tag> <id>".
+  # places uses quoted ranges. files uses the same questions with whole-file judgments.
+  measure:
+    files: { data: files, split: dev }
+    places: { data: places, split: dev }
+  goal:
+    main: places.evidence_recall@context
+    tie: files.ndcg@10
+    keep: { files.ndcg@10: { drop: 0 } }

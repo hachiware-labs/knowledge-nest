@@ -203,6 +203,7 @@ impl Lines {
 
 /// Collects diagnostics in the order the checks run.
 pub struct Report<'a> {
+    pub(crate) dictionary_root: Option<String>,
     lines: &'a Lines,
     pub errors: Vec<Diagnostic>,
     pub warnings: Vec<Diagnostic>,
@@ -245,6 +246,7 @@ impl<'a> Report<'a> {
     pub fn new(lines: &'a Lines) -> Self {
         Self {
             lines,
+            dictionary_root: None,
             errors: Vec::new(),
             warnings: Vec::new(),
         }
@@ -311,7 +313,7 @@ fn keys(value: &ConfigValue) -> Vec<String> {
 }
 
 /// Levenshtein distance, as the JavaScript `distance` helper computed it.
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for ch in a.chars() {
@@ -897,6 +899,50 @@ fn module_checks(
             Details::module(name),
         );
     }
+    if let Some(file) = planned.text("dictionary_file") {
+        let field = if name == "query.expand" {
+            "synonyms"
+        } else {
+            "canonicalize"
+        };
+        let path = node_path::resolve(
+            report.dictionary_root.as_deref().unwrap_or(&directory),
+            file,
+        );
+        if planned.text(field).is_some() {
+            report.issue(
+                "ARG_CONFLICT",
+                at(path!["with", "dictionary_file"]),
+                "One source of rules",
+                format!("Remove either {field} or dictionary_file."),
+                Details::module(name),
+            );
+        } else {
+            match crate::canonical::read_rules(&path, field) {
+                Ok(rules) => planned.set(field, ConfigValue::String(rules)),
+                Err(reason) => report.issue(
+                    "ARG_RANGE",
+                    at(path!["with", "dictionary_file"]),
+                    "A dictionary YAML file",
+                    reason,
+                    Details::module(name),
+                ),
+            }
+        }
+    }
+    if matches!(name, "index.keyword" | "index.vector" | "hannoy.index") {
+        if let Some(rules) = planned.text("canonicalize")
+            && let Err(reason) = crate::canonical::Canonicalizer::parse(rules)
+        {
+            report.issue(
+                "ARG_RANGE",
+                at(path!["with", "canonicalize"]),
+                "One variant => canonical spelling per line",
+                reason,
+                Details::module(name),
+            );
+        }
+    }
     if name == "index.keyword" {
         let tokenizer = planned.text("tokenizer").map(str::to_owned);
         if tokenizer.as_deref() == Some("trigram") {
@@ -980,8 +1026,12 @@ fn module_checks(
             );
         }
     }
-    if name == "rerank.cross_encoder" {
-        if let Some(url) = planned.text("url")
+    if matches!(
+        name,
+        "rerank.cross_encoder" | "rerank.code_coverage" | "rerank.proximity" | "rerank.code_locality"
+    ) {
+        if name == "rerank.cross_encoder"
+            && let Some(url) = planned.text("url")
             && !(url.starts_with("http://") || url.starts_with("https://"))
         {
             report.issue(
@@ -1004,7 +1054,7 @@ fn module_checks(
                 "ARG_CONFLICT",
                 at(path!["use"]),
                 "Fusion before reranking",
-                "Place fusion.rrf before rerank.cross_encoder.",
+                format!("Place fusion.rrf before {name}."),
                 Details::module(name),
             );
         }
@@ -1101,6 +1151,37 @@ fn cross_checks(
             .map(|(_, entries)| entries.as_slice())
     };
     let search = stage("search");
+    if let Some(entries) = search {
+        let expand = entries.iter().position(|e| e.module.name == "query.expand");
+        let multi = entries
+            .iter()
+            .position(|e| e.module.name == "retrieval.multi_query");
+        if expand.is_some() != multi.is_some()
+            || expand.is_some_and(|pos| {
+                entries[pos + 1..]
+                    .iter()
+                    .any(|e| e.module.role == "preprocess")
+            })
+        {
+            report.issue(
+                "ARG_CONFLICT",
+                path!["search", "modules"],
+                "One query.expand before retrieval.multi_query",
+                "Put query.expand last among the query steps and use retrieval.multi_query.",
+                Details::none(),
+            );
+        }
+        if let Some(pos) = expand {
+            let step = &entries[pos];
+            let rules = step.text("synonyms").unwrap_or_default();
+            if (step.text("strategy") == Some("synonyms") && rules.trim().is_empty())
+                || !crate::canonical::valid_synonyms(rules)
+            {
+                report.issue("ARG_RANGE", path!["search", "modules", pos, "with", "synonyms"],
+                    "One source => replacement per line", "Write one synonym rule per line, for example: FAQ => frequently asked questions.", Details::module("query.expand"));
+            }
+        }
+    }
     let index = stage("index").unwrap_or_default();
     let context =
         search.and_then(|entries| entries.iter().find(|entry| entry.module.role == "context"));
@@ -1132,7 +1213,12 @@ fn cross_checks(
         .unwrap_or_else(|| "none".into());
     let fusion =
         search.is_some_and(|entries| entries.iter().any(|entry| entry.module.role == "fusion"));
-    if fusion != (retrievals.len() > 1) {
+    let document_fusion = search.is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry.module.name == "fusion.document")
+    });
+    if fusion != (retrievals.len() > 1) && !(document_fusion && retrievals.len() == 1) {
         report.issue(
             "ARG_CONFLICT",
             path!["search", "modules"],
@@ -1187,6 +1273,9 @@ fn cross_checks(
             _ => None,
         };
         let compatible = match target {
+            None if retrieval.module.name == "retrieval.outline" => index
+                .iter()
+                .any(|entry| entry.module.name == "index.outline"),
             Some(target) => vectors.iter().any(|vector| {
                 vector.module.name == target && vector.arg("model") == retrieval.arg("model")
             }),

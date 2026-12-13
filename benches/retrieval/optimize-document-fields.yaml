@@ -1,0 +1,34 @@
+# Japanese text, existing keyword index, dev only. Compare against the
+# multi-query control as well as the project's default search.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: method
+      options:
+        multi:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { max_queries: 4, terms: 5 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 1 }
+            - context.assemble: { max_candidates: 100 }
+        fields:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - retrieval.bm25f: { top_k: 100, k1: [0.8, 1.2], b: [0.3, 0.75], title_weight: [0, 2] }
+            - context.assemble: { max_candidates: 100 }
+        feedback:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.feedback: { top_k: 100, documents: 3, terms: [2, 4] }
+            - context.assemble: { max_candidates: 100 }
+        blended:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { max_queries: 4, terms: 5 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 1 }
+            - retrieval.bm25f: { top_k: 100, weight: [0.1, 0.25] }
+            - fusion.weighted: {}
+            - context.assemble: { max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.mrr@10

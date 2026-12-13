@@ -41,8 +41,13 @@ nest eval-data <add|import|export|list|show|split|generate|check|profile|review|
 nest eval [<config>] [--project <directory>] [--build <ref>] [--config <file>] [--split dev|test] [--tag <name>] [--json]
 nest report <show|list|compare> [--project <directory>] [--json]
 nest dictionary suggest [--report <ref>] | nest dictionary add <file> --config <candidate> [--project <directory>] [--json]
+  nest dictionary extract --corpus --output <new.yaml> [--project <directory>] [--json]
+  nest dictionary extract --model <chat-name> --output <new.yaml> [--report <dev-ref>] [--project <directory>] [--json]
 nest evidence-map <create|list|show|export|import|confirm> [--project <directory>] [--build <ref>] [--json]
 nest optimize <instruction> [--name <name>] [--project <directory>] [--json]
+  nest optimize dictionary <rules.yaml> --output <new.yaml> [--config <base.yaml>] [--limit <rules>] [--metric <score>] [--project <directory>] [--json]
+  nest optimize inspect [--project <directory>] [--json]
+  nest optimize <validate|plan> <instruction> [--project <directory>] [--json]
 nest results [<name>] [--project <directory>] [--json]
 ```
 

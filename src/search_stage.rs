@@ -6,7 +6,7 @@
 //! implementation produced. Evidence keeps the key order it had in JavaScript, where it came from
 //! `serde_json::Value` with sorted keys. `rerank.model` still calls the JavaScript host.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -87,7 +87,11 @@ pub struct SearchOutcome {
 
 /// `vectors.json` of an open index, read once.
 #[derive(Default)]
-pub struct VectorCache(Mutex<Option<Arc<ConfigValue>>>);
+pub struct VectorCache(
+    Mutex<Option<Arc<ConfigValue>>>,
+    std::sync::OnceLock<Names>,
+    std::sync::OnceLock<Result<crate::canonical::Canonicalizer, &'static str>>,
+);
 
 impl VectorCache {
     fn load(&self, directory: &Path) -> Result<Arc<ConfigValue>, StageError> {
@@ -124,7 +128,17 @@ struct Found {
     total: usize,
 }
 
-const RETRIEVAL: [&str; 3] = ["retrieval.keyword", "retrieval.vector", "hannoy.search"];
+mod advanced;
+const RETRIEVAL: [&str; 8] = [
+    "query.feedback",
+    "retrieval.references",
+    "retrieval.bm25f",
+    "retrieval.multi_query",
+    "retrieval.keyword",
+    "retrieval.outline",
+    "retrieval.vector",
+    "hannoy.search",
+];
 const VECTOR: [&str; 2] = ["retrieval.vector", "hannoy.search"];
 
 fn number(value: Option<&ConfigValue>) -> f64 {
@@ -196,7 +210,14 @@ pub(crate) fn assert_indexes(build: &ConfigValue, plan: &[ConfigValue]) -> Resul
         let name = module_use(module);
         let vector = field(build, "vector");
         if (VECTOR.contains(&name) && !truthy(vector))
-            || (name == "retrieval.keyword" && !truthy(field(build, "keyword")))
+            || (matches!(
+                name,
+                "retrieval.keyword"
+                    | "retrieval.multi_query"
+                    | "query.feedback"
+                    | "retrieval.references"
+                    | "retrieval.bm25f"
+            ) && !truthy(field(build, "keyword")))
         {
             return Err(StageError::coded(
                 "INDEX_REQUIRED",
@@ -270,9 +291,16 @@ pub fn search_config_id(request: &SearchSettings, with_options: bool) -> String 
     let keyword = field(&request.build, "keyword");
     let tokenizer = keyword.and_then(|keyword| string_field(keyword, "tokenizer"));
     if tokenizer == Some("code")
-        && plan
-            .iter()
-            .any(|module| module_use(module) == "retrieval.keyword")
+        && plan.iter().any(|module| {
+            matches!(
+                module_use(module),
+                "retrieval.keyword"
+                    | "retrieval.multi_query"
+                    | "query.feedback"
+                    | "retrieval.references"
+                    | "retrieval.bm25f"
+            )
+        })
     {
         // How a query is split on a code index (docs/index.md 10).
         options.push((
@@ -281,9 +309,16 @@ pub fn search_config_id(request: &SearchSettings, with_options: bool) -> String 
         ));
     }
     if tokenizer == Some("lindera")
-        && plan
-            .iter()
-            .any(|module| module_use(module) == "retrieval.keyword")
+        && plan.iter().any(|module| {
+            matches!(
+                module_use(module),
+                "retrieval.keyword"
+                    | "retrieval.multi_query"
+                    | "query.feedback"
+                    | "retrieval.references"
+                    | "retrieval.bm25f"
+            )
+        })
     {
         options.push((
             "keyword".into(),
@@ -336,7 +371,12 @@ pub fn run(
     assert_indexes(&request.settings.build, plan).map_err(unattached)?;
     let context_args = plan
         .iter()
-        .find(|module| module_use(module) == "context.assemble")
+        .find(|module| {
+            matches!(
+                module_use(module),
+                "context.assemble" | "context.adaptive" | "context.code_focus"
+            )
+        })
         .map(module_args)
         .unwrap_or(ConfigValue::Null);
     let top = request.settings.limit.unwrap_or_else(|| {
@@ -352,6 +392,7 @@ pub fn run(
         top.max(number(field(&context_args, "max_candidates")))
     };
     let mut query = request.query.clone();
+    let mut variants = Vec::new();
     let mut results: Vec<Found> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut weights: Vec<f64> = Vec::new();
@@ -387,12 +428,76 @@ pub fn run(
                         trimmed.to_owned()
                     };
                 }
-                "retrieval.keyword" => {
+                "query.expand" => {
+                    variants = expand_queries(database, &query, &args, cancel)?;
+                }
+                "retrieval.keyword"
+                | "retrieval.multi_query"
+                | "query.feedback"
+                | "retrieval.references"
+                | "retrieval.bm25f" => {
                     let long = match string_field(&args, "long_query") {
                         Some("trim") => LongQuery::Trim,
                         _ => LongQuery::Refuse,
                     };
-                    let found = keyword(database, &query, wanted(), long, request, cancel)?;
+                    let mut found = match name {
+                        "query.feedback" => {
+                            advanced::feedback(database, &query, wanted(), &args, request, cancel)?
+                        }
+                        "retrieval.references" => advanced::references(
+                            database,
+                            &query,
+                            wanted() as usize,
+                            &args,
+                            request,
+                            cancel,
+                        )?,
+                        "retrieval.bm25f" => advanced::bm25f(
+                            database,
+                            &query,
+                            wanted() as usize,
+                            &args,
+                            request,
+                            cancel,
+                        )?,
+                        _ => keyword(database, &query, wanted(), long, request, cancel)?,
+                    };
+                    if name == "retrieval.multi_query" {
+                        let mut lists = vec![found];
+                        let mut votes = vec![number(field(&args, "original_weight"))];
+                        for variant in &variants {
+                            cancel.check().map_err(StageError::native)?;
+                            lists.push(keyword(
+                                database,
+                                variant,
+                                wanted(),
+                                long,
+                                request,
+                                cancel,
+                            )?);
+                            votes.push(1.0);
+                        }
+                        let k = number(field(&args, "k"));
+                        found = if string_field(&args, "fusion") == Some("document") {
+                            fuse_documents(&lists, &votes, k, wanted() as usize)
+                        } else {
+                            fuse(&lists, &votes, k, wanted())
+                        };
+                    }
+                    names.push(retrieval_name(&names, name));
+                    weights.push(weight(&args));
+                    results.push(found.clone());
+                    current = Some(found);
+                }
+                "retrieval.outline" => {
+                    let found = outline(
+                        database,
+                        vectors,
+                        &query,
+                        wanted() as usize,
+                        request,
+                        cancel,
+                    )?;
                     names.push(retrieval_name(&names, name));
                     weights.push(weight(&args));
                     results.push(found.clone());
@@ -424,11 +529,25 @@ pub fn run(
                 "fusion.rrf" => {
                     current = Some(fuse(&results, &weights, number(field(&args, "k")), max));
                 }
+                "fusion.document" => {
+                    current = Some(fuse_documents(
+                        &results,
+                        &weights,
+                        number(field(&args, "k")),
+                        max as usize,
+                    ));
+                }
                 "rerank.model" => {
                     let found = current.as_mut().ok_or_else(|| {
                         StageError::plain("rerank.model needs candidates from a retrieval module.")
                     })?;
                     rerank(database, found, &query, &args, request, host, cancel)?;
+                }
+                "rerank.proximity" | "rerank.code_coverage" => {
+                    let found = current.as_mut().ok_or_else(|| {
+                        StageError::plain("Reranking needs candidates from a retrieval module.")
+                    })?;
+                    rerank_coverage(database, found, &query, &args, cancel)?;
                 }
                 "rerank.cross_encoder" => {
                     let found = current.as_mut().ok_or_else(|| {
@@ -438,18 +557,61 @@ pub fn run(
                     })?;
                     cross_encoder(database, found, &query, &args, host, cancel)?;
                 }
-                "context.assemble" => {
+                "fusion.weighted" | "fusion.dynamic" => {
+                    let mut adjusted = weights.clone();
+                    if name == "fusion.dynamic" && advanced::identifier_query(&query) {
+                        let has_symbols = names.iter().any(|r| {
+                            r.starts_with("retrieval.outline")
+                                || r.starts_with("retrieval.references")
+                        });
+                        for (weight, route) in adjusted.iter_mut().zip(&names) {
+                            let name = route.split('#').next().unwrap_or_default();
+                            let preferred = if has_symbols {
+                                matches!(name, "retrieval.outline" | "retrieval.references")
+                            } else {
+                                !VECTOR.contains(&name)
+                            };
+                            if preferred {
+                                *weight *= number(field(&args, "lexical_boost"));
+                            }
+                        }
+                    }
+                    current = Some(advanced::weighted(&results, &adjusted, max as usize));
+                }
+                "rerank.code_locality" => {
+                    let found = current
+                        .as_mut()
+                        .ok_or_else(|| StageError::plain("Code locality requires candidates."))?;
+                    advanced::locality(database, found, &query, &args, cancel)?;
+                }
+                "context.assemble" | "context.code_focus" | "context.adaptive" => {
                     let found = current.as_ref().ok_or_else(|| {
                         StageError::plain(
                             "context.assemble needs candidates from a retrieval module.",
                         )
                     })?;
                     candidates = found.hits.iter().map(|hit| hit.evidence.clone()).collect();
+                    let budget = request.settings.budget_chars.or_else(|| {
+                        (name == "context.adaptive").then(|| advanced::budget(found, &args))
+                    });
+                    let focused;
+                    let context_hits = if name == "context.code_focus" {
+                        focused = advanced::focus(
+                            database,
+                            found,
+                            &query,
+                            number(field(&args, "radius")) as usize,
+                            cancel,
+                        )?;
+                        &focused
+                    } else {
+                        found
+                    };
                     assembled = Some(assemble(
                         database,
-                        found,
+                        context_hits,
                         &args,
-                        request.settings.budget_chars,
+                        budget,
                         top,
                         max,
                         cancel,
@@ -515,6 +677,81 @@ fn weight(args: &ConfigValue) -> f64 {
     }
 }
 
+/// The original query stays untouched for all other retrievers and rerankers.
+fn expand_queries(
+    database: &KnowledgeBase,
+    query: &str,
+    args: &ConfigValue,
+    cancel: &Cancellation,
+) -> Result<Vec<String>, StageError> {
+    if query.len() > 4096 {
+        return Err(argument("Expected a query of at most 4096 UTF-8 bytes"));
+    }
+    let canonical = database.index.canonicalize(query);
+    if canonical.len() > 4096 {
+        return Err(argument(
+            "Expected a normalized query of at most 4096 UTF-8 bytes",
+        ));
+    }
+    let max = (number(field(args, "max_queries")) as usize).saturating_sub(1);
+    let strategy = string_field(args, "strategy").unwrap_or("both");
+    let mut variants = Vec::new();
+    let mut seen = HashSet::from([canonical.to_string()]);
+    let mut push = |value: &str| {
+        let value = value.trim();
+        if value.len() <= 4096
+            && value != query.trim()
+            && value.chars().any(char::is_alphanumeric)
+            && seen.insert(database.index.canonicalize(value).into_owned())
+            && variants.len() < max
+        {
+            variants.push(value.to_owned());
+        }
+        variants.len() == max
+    };
+    for line in string_field(args, "synonyms").unwrap_or_default().lines() {
+        if let Some((from, to)) = line.split_once("=>") {
+            let from = from.trim();
+            if !from.is_empty() {
+                let key = database.index.canonicalize(from);
+                if canonical.contains(key.as_ref())
+                    && push(&canonical.replace(key.as_ref(), to.trim()))
+                {
+                    return Ok(variants);
+                }
+            }
+        }
+    }
+    if matches!(strategy, "focus" | "both") {
+        let terms = number(field(args, "terms")) as usize;
+        let focused = database
+            .index
+            .snapshot()
+            .focused_query(query, terms, cancel)
+            .map_err(StageError::native)?;
+        if push(&focused) {
+            return Ok(variants);
+        }
+    }
+    if matches!(strategy, "clauses" | "both") {
+        let clauses: Vec<_> = query
+            .split([
+                '。', '、', '？', '！', '，', ',', '?', '!', ';', '；', '\n', '：',
+            ])
+            .map(str::trim)
+            .filter(|s| s.chars().any(char::is_alphanumeric))
+            .collect();
+        if clauses.len() > 1 {
+            for clause in clauses.into_iter().rev() {
+                if push(clause) {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(variants)
+}
+
 fn keyword(
     database: &KnowledgeBase,
     query: &str,
@@ -576,6 +813,146 @@ fn keyword(
     Ok(Found {
         hits,
         total: outcome.total_hits,
+    })
+}
+
+/// Inverted name lists for the open build. Only the matched files need chunk lookups.
+#[derive(Default)]
+struct Names {
+    files: Vec<(String, String)>,
+    whole: HashMap<String, Vec<(usize, usize)>>,
+    parts: HashMap<String, Vec<(usize, usize)>>,
+}
+
+impl Names {
+    fn load(directory: &Path, cancel: &Cancellation) -> Result<Self, StageError> {
+        let index = crate::outline::OutlineIndex::load(directory).ok_or_else(|| {
+            StageError::coded(
+                "INDEX_REQUIRED",
+                "The selected build needs a readable index.outline.",
+                3,
+            )
+        })?;
+        let mut names = Self::default();
+        for file in index.files {
+            cancel.check().map_err(StageError::native)?;
+            if file.language == "markdown" {
+                continue;
+            }
+            let id = names.files.len();
+            names.files.push((file.source, file.path));
+            for definition in file.definitions {
+                let place = (id, definition.lines[0] as usize);
+                names
+                    .whole
+                    .entry(definition.name.to_lowercase())
+                    .or_default()
+                    .push(place);
+                for part in crate::engine::identifier_parts(&definition.name) {
+                    names.parts.entry(part).or_default().push(place);
+                }
+            }
+        }
+        Ok(names)
+    }
+}
+
+fn outline(
+    database: &KnowledgeBase,
+    cache: &VectorCache,
+    query: &str,
+    limit: usize,
+    request: &SearchRequest,
+    cancel: &Cancellation,
+) -> Result<Found, StageError> {
+    if query.trim().is_empty() || query.len() > 4096 || !(1..=100).contains(&limit) {
+        return Err(argument(
+            "Expected a nonempty query of at most 4096 UTF-8 bytes and a limit of 1–100.",
+        ));
+    }
+    if cache.1.get().is_none() {
+        let _ = cache
+            .1
+            .set(Names::load(Path::new(&request.directory), cancel)?);
+    }
+    let names = cache.1.get().expect("initialized above");
+    let mut exact = HashSet::new();
+    let mut parts = HashSet::new();
+    for word in query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+    {
+        exact.insert(word.to_lowercase());
+        parts.extend(crate::engine::identifier_parts(word));
+    }
+    let allowed = request
+        .settings
+        .objects
+        .as_ref()
+        .map(|v| v.iter().collect::<HashSet<_>>());
+    let mut scores = HashMap::new();
+    for (terms, postings, points) in [
+        (&exact, &names.whole, parts.len() + 1),
+        (&parts, &names.parts, 1),
+    ] {
+        for term in terms {
+            let mut last = None;
+            for &place in postings.get(term).into_iter().flatten() {
+                if last == Some(place) {
+                    continue;
+                }
+                last = Some(place);
+                let file = &names.files[place.0];
+                if allowed.as_ref().is_some_and(|a| !a.contains(file))
+                    || request
+                        .settings
+                        .source_ids
+                        .as_ref()
+                        .is_some_and(|ids| !ids.contains(&file.0))
+                {
+                    continue;
+                }
+                *scores.entry(place).or_insert(0usize) += points;
+            }
+        }
+    }
+    let mut places: Vec<_> = scores.into_iter().collect();
+    places.sort_unstable_by_key(|&(place, score)| (std::cmp::Reverse(score), place));
+    let snapshot = database.index.snapshot();
+    let mut files = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut hits = Vec::new();
+    for ((id, line), score) in places {
+        if hits.len() == limit {
+            break;
+        }
+        let (source, path) = &names.files[id];
+        let chunks = match files.entry(id) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(
+                snapshot
+                    .file_chunks(source, path, cancel)
+                    .map_err(StageError::native)?,
+            ),
+        };
+        if let Some((title, evidence)) = chunks
+            .iter()
+            .filter(|(_, e)| e.range.start_line <= line && line <= e.range.end_line)
+            .min_by_key(|(_, e)| (line - e.range.start_line, e.range.end_line))
+        {
+            let evidence = evidence_value(evidence)?;
+            if seen.insert(evidence.to_js_json()) {
+                hits.push(Hit {
+                    title: title.clone(),
+                    score: score as f64,
+                    evidence,
+                });
+            }
+        }
+    }
+    Ok(Found {
+        total: hits.len(),
+        hits,
     })
 }
 
@@ -717,6 +1094,18 @@ fn vector(search: &VectorSearch<'_>, cancel: &Cancellation) -> Result<Found, Sta
     }
     // A model that tells queries from documents by a prefix, such as `query: `, gets it here.
     let prefix = string_field(args, "query_prefix").unwrap_or_default();
+    let canonical;
+    let query = if let Some(rules) = built.and_then(|v| string_field(v, "canonicalize")) {
+        let parsed = vectors
+            .2
+            .get_or_init(|| crate::canonical::Canonicalizer::parse(rules))
+            .as_ref()
+            .map_err(|e| StageError::plain(*e))?;
+        canonical = parsed.apply(query);
+        canonical.as_ref()
+    } else {
+        query
+    };
     let needle = Embedder::new(settings)
         .embed(&[format!("{prefix}{query}")], host, cancel)?
         .pop()
@@ -868,6 +1257,54 @@ fn hannoy(
         .collect()
 }
 
+/// Rank distinct documents within each retrieval before fusion. Keep the passage
+/// with the strongest individual contribution, preferring the first on a tie.
+fn fuse_documents(results: &[Found], weights: &[f64], k: f64, max: usize) -> Found {
+    let mut ids = HashMap::new();
+    let mut ranked: Vec<(Hit, f64)> = Vec::new();
+    for (i, result) in results.iter().enumerate() {
+        let weight = weights.get(i).copied().unwrap_or(1.0);
+        if weight == 0.0 {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        for hit in &result.hits {
+            let source = field(&hit.evidence, "source").expect("retrieved evidence has a source");
+            let key = (
+                string_field(source, "sourceId"),
+                string_field(source, "objectId"),
+                string_field(source, "version"),
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            let contribution = weight / (k + seen.len() as f64);
+            let index = *ids.entry(key).or_insert_with(|| {
+                ranked.push((
+                    Hit {
+                        score: 0.0,
+                        ..hit.clone()
+                    },
+                    contribution,
+                ));
+                ranked.len() - 1
+            });
+            let (best, strongest) = &mut ranked[index];
+            if contribution > *strongest {
+                best.title.clone_from(&hit.title);
+                best.evidence.clone_from(&hit.evidence);
+                *strongest = contribution;
+            }
+            best.score += contribution;
+        }
+    }
+    ranked.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
+    Found {
+        total: ranked.len(),
+        hits: ranked.into_iter().take(max).map(|(hit, _)| hit).collect(),
+    }
+}
+
 /// `fuseResults`: reciprocal rank fusion of every retrieval so far. Each retrieval's ranks count
 /// by its weight; with every weight one, this is the fusion the JavaScript implementation did.
 fn fuse(results: &[Found], weights: &[f64], k: f64, max: f64) -> Found {
@@ -886,14 +1323,21 @@ fn fuse(results: &[Found], weights: &[f64], k: f64, max: f64) -> Found {
             };
             let span = field(evidence, "byteRange")
                 .filter(|range| !matches!(range, ConfigValue::Null))
-                .or_else(|| field(evidence, "range"))
-                .cloned()
-                .unwrap_or(ConfigValue::Null);
+                .or_else(|| field(evidence, "range"));
+            // The bounds by name: the retrievals write the fields of a range in different orders.
+            let bound = |name: &str| {
+                span.and_then(|span| field(span, name))
+                    .cloned()
+                    .unwrap_or(ConfigValue::Null)
+            };
             let key = ConfigValue::Array(vec![
                 part("sourceId"),
                 part("objectId"),
                 part("version"),
-                span,
+                bound("start"),
+                bound("end"),
+                bound("startLine"),
+                bound("endLine"),
             ])
             .to_js_json();
             let index = match keys.iter().position(|existing| *existing == key) {
@@ -925,6 +1369,147 @@ fn fuse(results: &[Found], weights: &[f64], k: f64, max: f64) -> Found {
         max.max(0.0) as usize
     });
     Found { hits: fused, total }
+}
+
+// A window counts complete units and includes any intervening punctuation.
+struct Proximity {
+    identifiers: bool,
+    window: usize,
+    terms: HashSet<String>,
+}
+
+fn visit_units(text: &str, identifiers: bool, mut emit: impl FnMut(usize, &str)) {
+    if identifiers {
+        let mut start = 0;
+        let mut offset = 0;
+        let mut lower = false;
+        let mut chars = text.char_indices().enumerate().peekable();
+        while let Some((pos, (byte, ch))) = chars.next() {
+            let separator = !ch.is_alphanumeric();
+            let camel = ch.is_uppercase()
+                && (lower
+                    || chars
+                        .peek()
+                        .is_some_and(|(_, (_, next))| next.is_lowercase()));
+            if separator || camel {
+                if pos >= offset + 2 {
+                    emit(offset, &text[start..byte]);
+                }
+                start = byte + if separator { ch.len_utf8() } else { 0 };
+                offset = pos + usize::from(separator);
+            }
+            lower = ch.is_lowercase();
+        }
+        if text[start..].chars().nth(1).is_some() {
+            emit(offset, &text[start..]);
+        }
+    } else {
+        let mut prev = None;
+        for (pos, (byte, ch)) in text.char_indices().enumerate() {
+            if ch.is_alphanumeric() {
+                if let Some(start) = prev {
+                    emit(pos - 1, &text[start..byte + ch.len_utf8()]);
+                }
+                prev = Some(byte);
+            } else {
+                prev = None;
+            }
+        }
+    }
+}
+
+impl Proximity {
+    fn new(query: &str, identifiers: bool, window: usize) -> Self {
+        let mut terms = HashSet::new();
+        visit_units(query, identifiers, |_, term| {
+            terms.insert(term.to_lowercase());
+        });
+        Self {
+            identifiers,
+            window,
+            terms,
+        }
+    }
+
+    fn score(&self, content: &str) -> usize {
+        let mut active = std::collections::VecDeque::new();
+        let mut counts: HashMap<&String, usize> = HashMap::new();
+        let mut best = 0;
+        visit_units(content, self.identifiers, |pos, unit| {
+            if best == self.terms.len() {
+                return;
+            }
+            let Some(term) = self.terms.get(&unit.to_lowercase()) else {
+                return;
+            };
+            let end = pos + unit.chars().count();
+            while active
+                .front()
+                .is_some_and(|&(start, _)| start + self.window < end)
+            {
+                let (_, old) = active.pop_front().unwrap();
+                let count = counts.get_mut(old).unwrap();
+                *count -= 1;
+                if *count == 0 {
+                    counts.remove(old);
+                }
+            }
+            if end <= pos + self.window {
+                active.push_back((pos, term));
+                *counts.entry(term).or_default() += 1;
+                best = best.max(counts.len());
+            }
+        });
+        best
+    }
+}
+
+/// Reward distinct query words in the code itself. Keep the retrieval order for ties
+/// and never move hits across the candidate cutoff.
+fn rerank_coverage(
+    database: &KnowledgeBase,
+    found: &mut Found,
+    query: &str,
+    args: &ConfigValue,
+    cancel: &Cancellation,
+) -> Result<(), StageError> {
+    let count = (number(field(args, "candidates")) as usize).min(found.hits.len());
+    let boost = number(field(args, "boost")) as i64;
+    let words = crate::code_tools::query_words(query);
+    let proximity = string_field(args, "unit").map(|unit| {
+        Proximity::new(
+            query,
+            unit == "identifier",
+            number(field(args, "window")) as usize,
+        )
+    });
+    if count < 2 || proximity.as_ref().map_or(words.len(), |p| p.terms.len()) < 2 {
+        return Ok(());
+    }
+    let mut order = Vec::with_capacity(count);
+    for (position, hit) in found.hits[..count].iter().enumerate() {
+        let content = database
+            .read(&evidence_of(&hit.evidence)?, cancel)
+            .map_err(StageError::native)?
+            .content;
+        let matches = if let Some(p) = &proximity {
+            p.score(&content)
+        } else {
+            let content = content.to_lowercase();
+            words
+                .iter()
+                .filter(|word| content.contains(word.as_str()))
+                .count()
+        };
+        order.push((position as i64 - boost * matches as i64, position));
+    }
+    order.sort_unstable();
+    let ranked: Vec<_> = order
+        .into_iter()
+        .map(|(_, at)| found.hits[at].clone())
+        .collect();
+    found.hits[..count].clone_from_slice(&ranked);
+    Ok(())
 }
 
 /// `rerank.model`: the chat model orders the first `candidates` hits by their first 800 UTF-16
@@ -1005,7 +1590,8 @@ fn cross_encoder(
     cancel: &Cancellation,
 ) -> Result<(), StageError> {
     let count = (number(field(args, "candidates")).max(0.0) as usize).min(found.hits.len());
-    if count < 2 {
+    let original = number(field(args, "original_percent")).max(0.0) as usize;
+    if count < 2 || original == 100 {
         return Ok(());
     }
     let max_chars = number(field(args, "max_chars")).max(1.0) as usize;
@@ -1016,8 +1602,12 @@ fn cross_encoder(
             .map_err(StageError::native)?
             .content;
         // The heading tells the model what a chunk is about when its text does not say.
-        let passage = format!("{}\n{content}", hit.title);
-        texts.push(passage.chars().take(max_chars).collect::<String>());
+        if matches!(field(args, "match_window"), Some(ConfigValue::Bool(true))) {
+            texts.push(matched_passage(query, &content, max_chars));
+        } else {
+            let passage = format!("{}\n{content}", hit.title);
+            texts.push(passage.chars().take(max_chars).collect::<String>());
+        }
     }
     let tei = string_field(args, "format") == Some("tei");
     let body = cross_encoder_body(query, texts, string_field(args, "model"), tei);
@@ -1044,11 +1634,55 @@ fn cross_encoder(
         host,
         cancel,
     )?;
-    let order = cross_encoder_order(&response, tei, count)?;
+    let mut order = cross_encoder_order(&response, tei, count)?;
+    blend_ranks(&mut order, original);
     let mut hits: Vec<Hit> = order.iter().map(|&i| found.hits[i].clone()).collect();
     hits.extend(found.hits[count..].iter().cloned());
     found.hits = hits;
     Ok(())
+}
+
+/// Weighted reciprocal ranks (k=1). Keep the retrieval order on ties.
+fn blend_ranks(order: &mut [usize], original: usize) {
+    if original == 0 {
+        return;
+    }
+    let mut scores = vec![0.0; order.len()];
+    for (rank, &i) in order.iter().enumerate() {
+        scores[i] = original as f64 / (i + 2) as f64 + (100 - original) as f64 / (rank + 2) as f64;
+    }
+    order.sort_by(|a, b| scores[*b].total_cmp(&scores[*a]).then(a.cmp(b)));
+}
+
+/// Earliest max-coverage window of distinct query character pairs.
+fn matched_passage(query: &str, text: &str, width: usize) -> String {
+    let chars: Vec<_> = text.chars().collect();
+    if width < 2 || chars.len() <= width {
+        return chars.iter().take(width).collect();
+    }
+    let pairs: HashSet<_> = query.chars().zip(query.chars().skip(1)).collect();
+    let mut counts = HashMap::new();
+    let (mut best, mut start) = (0, 0);
+    for i in 1..chars.len() {
+        let pair = (chars[i - 1], chars[i]);
+        if pairs.contains(&pair) {
+            *counts.entry(pair).or_insert(0usize) += 1;
+        }
+        if i >= width {
+            let old = (chars[i - width], chars[i - width + 1]);
+            if let Some(n) = counts.get_mut(&old) {
+                *n -= 1;
+                if *n == 0 {
+                    counts.remove(&old);
+                }
+            }
+        }
+        if i + 1 >= width && counts.len() > best {
+            best = counts.len();
+            start = i + 1 - width;
+        }
+    }
+    chars[start..start + width].iter().collect()
 }
 
 /// The request of `rerank.cross_encoder` in the endpoint's format.
@@ -1749,6 +2383,78 @@ mod tests {
         {"use":"context.assemble","with":{"budget_chars":400,"retrieval":"fill_budget","max_candidates":10,
           "merge_overlaps":true,"truncate_last":true,"include_headings":true}}]"#;
 
+    #[test]
+    fn expansion_keeps_selective_terms_in_order_and_bounds_distinct_variants() {
+        let root = tempfile::tempdir().unwrap();
+        let docs = root.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("a.md"), "common pump gasket").unwrap();
+        std::fs::write(docs.join("b.md"), "common pump").unwrap();
+        std::fs::write(docs.join("c.md"), "common").unwrap();
+        let cancel = Cancellation::default();
+        let database = KnowledgeBase::open(&root.path().join("index"), &cancel).unwrap();
+        database.add_source("docs", docs, &cancel).unwrap();
+        let args = json(
+            r#"{"strategy":"both","terms":2,"max_queries":4,"synonyms":"pump => seal\npump => seal"}"#,
+        );
+        let variants = expand_queries(&database, "common pump, gasket", &args, &cancel).unwrap();
+        assert_eq!(variants, ["common seal, gasket", "pump gasket", "gasket"]);
+        let args = json(r#"{"strategy":"clauses","max_queries":4}"#);
+        assert_eq!(
+            expand_queries(&database, "最初、次。次？", &args, &cancel).unwrap(),
+            ["次", "最初"]
+        );
+        assert!(
+            expand_queries(&database, "質問？", &args, &cancel)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn proximity_counts_distinct_complete_units_in_a_sliding_window() {
+        let scorer = Proximity::new("東京大学", false, 4);
+        assert_eq!(scorer.score("東京東京"), 1);
+        assert_eq!(scorer.score("東京。大学"), 1);
+        assert_eq!(scorer.score("東京大阪東京大学"), 3);
+        assert_eq!(Proximity::new("京、大", false, 4).score("京大"), 0);
+        let code = Proximity::new("HTTPServer_getUser", true, 16);
+        assert_eq!(code.score("http_server"), 2);
+        assert_eq!(code.score("getUsers"), 1);
+        assert_eq!(code.score("httpServerGetUser"), 3);
+        assert_eq!(code.score("get_user HTTP"), 3);
+        assert_eq!(code.score("get_get_get_get_user"), 2);
+    }
+
+    #[test]
+    fn code_coverage_promotes_distinct_words_only_inside_the_cutoff() {
+        let root = tempfile::tempdir().unwrap();
+        let docs = root.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("a.md"), "# First\npump pump pump").unwrap();
+        std::fs::write(docs.join("b.md"), "# Second\npump seal").unwrap();
+        std::fs::write(docs.join("c.md"), "# Third\npump seal valve").unwrap();
+        let cancel = Cancellation::default();
+        let database = KnowledgeBase::open(&root.path().join("index"), &cancel).unwrap();
+        database.add_source("docs", docs, &cancel).unwrap();
+        let mut found = keyword(
+            &database,
+            "pump",
+            3.0,
+            LongQuery::Refuse,
+            &request(PLAN, ""),
+            &cancel,
+        )
+        .unwrap();
+        found.hits.sort_by_key(|hit| hit.title.clone());
+        let original = found.hits.clone();
+        let args = json(r#"{"candidates":2,"boost":5}"#);
+        rerank_coverage(&database, &mut found, "pump seal valve", &args, &cancel).unwrap();
+        for (hit, at) in found.hits.iter().zip([1, 0, 2]) {
+            assert_eq!(hit.evidence, original[at].evidence);
+        }
+    }
+
     // docs/index.md, 7.4: a query over 64 terms is refused, or trimmed to its rarest terms.
     #[test]
     fn trims_a_long_query_when_asked() {
@@ -2034,6 +2740,17 @@ mod tests {
     }
 
     #[test]
+    fn windows_and_blended_ranks() {
+        assert_eq!(matched_passage("京都市", "あ京都あ京都市", 3), "京都市");
+        assert_eq!(matched_passage("xy", "東京", 1), "東");
+        let mut order = [1, 0, 2];
+        blend_ranks(&mut order, 25);
+        assert_eq!(order, [1, 0, 2]);
+        blend_ranks(&mut order, 50);
+        assert_eq!(order, [0, 1, 2]);
+    }
+
+    #[test]
     fn asks_a_rerank_endpoint_and_orders_by_its_scores() {
         let texts = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
         assert_eq!(
@@ -2120,6 +2837,54 @@ mod tests {
     }
 
     #[test]
+    fn score_fusion_uses_one_vote_per_document_and_handles_flat_scores() {
+        let a = Found {
+            total: 3,
+            hits: vec![hit("a", 1, 1, 8.), hit("a", 2, 2, 7.), hit("b", 1, 1, 1.)],
+        };
+        let b = Found {
+            total: 2,
+            hits: vec![hit("b", 3, 3, -1.), hit("c", 1, 1, -1.)],
+        };
+        let fused = advanced::weighted(&[a.clone(), b.clone()], &[1., 2.], 10);
+        assert_eq!(fused.total, 3);
+        assert_eq!(
+            fused.hits.iter().map(|h| h.score).collect::<Vec<_>>(),
+            [2., 2., 1.]
+        );
+        assert_eq!(fused.hits[0].evidence, b.hits[0].evidence);
+        assert_eq!(advanced::weighted(&[a, b], &[1., 0.], 1).total, 2);
+        assert!(advanced::identifier_query("readFile"));
+        assert!(!advanced::identifier_query("一般の文書"));
+    }
+
+    #[test]
+    fn document_fusion_counts_each_document_once_per_list() {
+        let a = hit("a", 1, 5, 3.0);
+        let b = hit("b", 10, 12, 2.0);
+        let other = hit("b", 20, 25, 1.0);
+        let lists = [
+            Found {
+                total: 3,
+                hits: vec![a.clone(), hit("a", 6, 9, 2.0), b.clone()],
+            },
+            Found {
+                total: 1,
+                hits: vec![other.clone()],
+            },
+        ];
+        let merged = fuse_documents(&lists, &[1., 2.], 1., 2);
+        assert_eq!(merged.total, 2);
+        assert_eq!(merged.hits[0].evidence, other.evidence);
+        assert!((merged.hits[0].score - (1. / 3. + 1.)).abs() < 1e-12);
+        assert_eq!(merged.hits[1].score, 0.5);
+        let single = fuse_documents(&lists, &[1., 0.], 1., 1);
+        assert_eq!(single.hits.len(), 1);
+        assert_eq!(single.hits[0].evidence, a.evidence);
+        assert_eq!(single.total, 2);
+    }
+
+    #[test]
     fn fuses_ranks_and_merges_overlaps() {
         let keyword = Found {
             hits: vec![hit("a", 1, 2, 3.0), hit("b", 1, 2, 2.0)],
@@ -2145,6 +2910,26 @@ mod tests {
         let weighted = fuse(&both, &[1.0, 2.0], 60.0, 10.0);
         let order: Vec<&str> = weighted.hits.iter().map(|hit| hit.title.as_str()).collect();
         assert_eq!(order, ["b", "c", "a"]);
+
+        // The same chunk is one hit whatever order its range's fields come in.
+        let mut reordered = hit("b", 1, 2, 0.9);
+        reordered.evidence = json(
+            r#"{"range":{"startLine":1,"endLine":2},"source":{"objectId":"b","sourceId":"docs","version":"v"},"byteRange":{"start":10,"end":20}}"#,
+        );
+        let mixed = [
+            Found {
+                hits: vec![hit("a", 1, 2, 3.0), hit("b", 1, 2, 2.0)],
+                total: 2,
+            },
+            Found {
+                hits: vec![reordered],
+                total: 1,
+            },
+        ];
+        let fused = fuse(&mixed, &[], 60.0, 10.0);
+        let order: Vec<&str> = fused.hits.iter().map(|hit| hit.title.as_str()).collect();
+        assert_eq!(order, ["b", "a"]);
+        assert!((fused.hits[0].score - (1.0 / 62.0 + 1.0 / 61.0)).abs() < 1e-15);
 
         let joined = merged(&[
             hit("a", 1, 3, 1.0),

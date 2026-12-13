@@ -1,0 +1,29 @@
+# Requires a project built with keyword and ruri vector indexes (see hybrid.yaml).
+# Set long_query: trim and top_k: 100 in the base for MLDR dev as well.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: retrieval
+      options:
+        keyword:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - retrieval.keyword: { top_k: 100, long_query: trim }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        hybrid:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - retrieval.keyword: { top_k: 100, long_query: trim }
+            - retrieval.vector: { model: ruri, query_prefix: "検索クエリ: ", top_k: 100, weight: [0.25, 0.5, 1, 2] }
+            - fusion.rrf: { k: [1, 10, 60] }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        document:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - retrieval.keyword: { top_k: 100, long_query: trim }
+            - retrieval.vector: { model: ruri, query_prefix: "検索クエリ: ", top_k: 100, weight: [0.25, 0.5, 1, 2] }
+            - fusion.document: { k: [1, 10, 60] }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.mrr@10

@@ -416,7 +416,7 @@ fn document_inputs(
 
 /// `options.keyword` for `KnowledgeNest.open`, from the recorded keyword settings (`keywordOptions`).
 pub(crate) fn keyword_options<'a>(
-    keyword: Option<&ConfigValue>,
+    keyword: Option<&'a ConfigValue>,
     snapshot: Option<&'a Path>,
 ) -> KeywordOptions<'a> {
     let mut options = KeywordOptions {
@@ -425,6 +425,7 @@ pub(crate) fn keyword_options<'a>(
         japanese: false,
         code: false,
         user_dictionary: None,
+        canonicalize: keyword.and_then(|k| string_field(k, "canonicalize")),
     };
     let Some(keyword) = keyword else {
         return options;
@@ -631,7 +632,7 @@ pub fn run(
         .as_ref()
         .and_then(|keyword| string_field(keyword, "tokenizer"))
         == Some("lindera");
-    let keyword = if japanese {
+    let mut keyword = if japanese {
         Some(object(vec![
             ("tokenizer", text("lindera")),
             (
@@ -644,6 +645,17 @@ pub fn run(
     } else {
         request.keyword.clone()
     };
+    if japanese && let Some(ConfigValue::Object(entries)) = &mut keyword {
+        assign(
+            entries,
+            "canonicalize",
+            request
+                .keyword
+                .as_ref()
+                .and_then(|k| k.get("canonicalize"))
+                .cloned(),
+        );
+    }
     let mut parts = vec![
         text(if japanese {
             "index.lindera-ipadic-v1"
@@ -905,6 +917,7 @@ pub fn run(
                                 force: request.force,
                                 backend,
                                 ef_construction,
+                                canonicalize: args.and_then(|a| string_field(a, "canonicalize")),
                                 document_prefix: args
                                     .and_then(|args| string_field(args, "document_prefix"))
                                     .unwrap_or_default(),
@@ -1172,6 +1185,7 @@ struct VectorBuild<'a> {
     /// What is put before each chunk's text when it is embedded, such as `passage: ` for models
     /// that tell documents from queries that way. Empty for none.
     document_prefix: &'a str,
+    canonicalize: Option<&'a str>,
     /// The previous build directory, when its hannoy graph may be updated in place.
     baseline: Option<&'a Path>,
     host: &'a dyn IndexHost,
@@ -1215,6 +1229,11 @@ fn write_outlines(
 }
 
 fn build_vectors(build: &VectorBuild<'_>) -> Result<ConfigValue, StageError> {
+    let canonicalizer = build
+        .canonicalize
+        .map(crate::canonical::Canonicalizer::parse)
+        .transpose()
+        .map_err(StageError::plain)?;
     let identity = sha256_hex(build.embedder.identity().to_js_json().as_bytes());
     let mut entries = Vec::new();
     let mut keys = Vec::new();
@@ -1272,11 +1291,12 @@ fn build_vectors(build: &VectorBuild<'_>) -> Result<ConfigValue, StageError> {
                 }
                 // The prefix and the place are part of what is embedded, so they are part of the
                 // cache key too.
-                let text = format!(
-                    "{}{}",
-                    build.document_prefix,
-                    placed(chunk, object_id, &text)
-                );
+                let body = placed(chunk, object_id, &text);
+                let body = match &canonicalizer {
+                    Some(rules) => rules.apply(&body),
+                    None => std::borrow::Cow::Borrowed(body.as_str()),
+                };
+                let text = format!("{}{body}", build.document_prefix);
                 let key = sha256_hex(
                     ConfigValue::Array(vec![self::text(&identity), self::text(&text)])
                         .to_js_json()
@@ -1397,6 +1417,7 @@ fn build_vectors(build: &VectorBuild<'_>) -> Result<ConfigValue, StageError> {
         ("count".to_owned(), number(count)),
         ("output".to_owned(), text(&sha256_hex(&bytes))),
     ];
+    assign(&mut output, "canonicalize", build.canonicalize.map(text));
     for (name, value) in stats {
         assign(&mut output, name, Some(value));
     }

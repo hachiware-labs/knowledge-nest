@@ -1,0 +1,26 @@
+# Separate the contribution of field scoring from that of the local TEI model.
+# Same model, passages and rank blend as optimize-document-blend.yaml.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: scoring
+      options:
+        multi_and_rerank:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { max_queries: 4, strategy: both, terms: 5 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 1 }
+            - rerank.cross_encoder: { url: "http://127.0.0.1:8080/rerank", format: tei, max_chars: 180, match_window: true, candidates: 20, original_percent: 50 }
+            - context.assemble: { max_candidates: 100 }
+        fields_and_rerank:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { max_queries: 4, strategy: both, terms: 5 }
+            - retrieval.multi_query: { top_k: 100, k: 1, original_weight: 1 }
+            - retrieval.bm25f: { top_k: 100, weight: 0.25, k1: 1.2, b: 0.75, title_weight: 2 }
+            - fusion.weighted: {}
+            - rerank.cross_encoder: { url: "http://127.0.0.1:8080/rerank", format: tei, max_chars: 180, match_window: true, candidates: 20, original_percent: 50 }
+            - context.assemble: { max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.mrr@10

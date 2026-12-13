@@ -1,0 +1,32 @@
+# For a Lindera keyword project with dev judgments and metric.evidence_rank at 10.
+# Replace the examples with domain terms. Keep any other indexes in the index option.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: spelling
+      options:
+        original: {}
+        canonical:
+          index:
+            - index.keyword:
+                tokenizer: lindera
+                canonicalize: |
+                  サーバ => サーバー
+                  colour => color
+    - name: expansion
+      options:
+        original: {}
+        synonyms:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand:
+                strategy: synonyms
+                synonyms: |
+                  サインイン => ログイン
+                  color => 配色
+                max_queries: 3
+            - retrieval.multi_query: { top_k: 10, original_weight: [1, 4], k: 10 }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.evidence_recall@context

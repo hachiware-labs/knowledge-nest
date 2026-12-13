@@ -1,0 +1,28 @@
+# Use a keyword build with dev evidence and metric.evidence_rank at 10.
+# Use top_k: 100 and long_query: trim in the base, too.
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: expansion
+      options:
+        focus:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: focus, terms: [2, 4], max_queries: 2 }
+            - retrieval.multi_query: { top_k: 100, k: 10, original_weight: 2 }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        clauses:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: clauses, max_queries: 4 }
+            - retrieval.multi_query: { top_k: 100, k: 10, original_weight: 2 }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+        both:
+          search:
+            - query.normalize: { unicode: nfkc }
+            - query.expand: { strategy: both, terms: 3, max_queries: 4 }
+            - retrieval.multi_query: { top_k: 100, k: [1, 10], original_weight: [2, 4] }
+            - context.assemble: { budget_chars: 4000, max_candidates: 100 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.mrr@10

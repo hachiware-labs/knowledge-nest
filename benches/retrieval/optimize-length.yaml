@@ -1,0 +1,18 @@
+# For a text project with metric.evidence_rank at 10 and dev cases.
+# Trial 000 uses the existing build (800 characters, 100 overlap in keyword.yaml).
+optimize:
+  base: KnowledgeNestfile.yaml
+  vary:
+    - name: length
+      options:
+        short:
+          transform:
+            - text.normalize: { unicode: nfkc }
+            - chunk.length: { unit: characters, size: 400, overlap: 50 }
+        long:
+          transform:
+            - text.normalize: { unicode: nfkc }
+            - chunk.length: { unit: characters, size: 1600, overlap: 200 }
+  goal:
+    main: eval.ndcg@10
+    tie: eval.mrr@10

@@ -399,10 +399,7 @@ fn stages(
     let held = |list: &[&ConfigValue]| -> Vec<bool> {
         matches
             .iter()
-            .map(|matched| match (matched.range, &matched.document) {
-                (Some(range), Some(document)) => covered(range, list, document, recall),
-                _ => false,
-            })
+            .map(|matched| matched.reached(list, recall))
             .collect()
     };
     let share = |flags: &[bool]| {
@@ -419,10 +416,7 @@ fn stages(
     shares.push(("context".into(), share(&held(&context))));
     let rank = matches
         .iter()
-        .map(|matched| match (matched.range, &matched.document) {
-            (Some(range), Some(document)) => rank_in(range, &candidates, document, recall),
-            _ => None,
-        })
+        .map(|matched| matched.rank(&candidates, recall))
         .collect();
     let lost = matches
         .iter()
@@ -431,16 +425,16 @@ fn stages(
             if primary.is_some_and(|flags| flags[index]) {
                 return None;
             }
-            let (Some(range), Some(document)) = (matched.range, &matched.document) else {
+            if matched.range.is_none() || matched.document.is_none() {
                 return Some("unresolved");
-            };
+            }
             Some(if !in_union[index] {
                 "not_retrieved"
             } else if !in_candidates[index] {
                 "dropped_by_fusion"
             } else if !primary_is_context {
                 "ranked_low"
-            } else if touched(range, &context, document) {
+            } else if matched.touched(&context) {
                 "truncated"
             } else if budget_ran_out {
                 // The context takes the candidates in order; the budget ended before this one.
@@ -547,13 +541,7 @@ fn coverage(
 ) -> bool {
     let ranges = results
         .iter()
-        .filter(|item| {
-            let source = item.get("source");
-            let field = |name: &str| source.and_then(|source| string_field(source, name));
-            field("objectId") == Some(document.object_id.as_str())
-                && field("sourceId") == Some(document.source_id.as_str())
-                && field("version") == Some(document.version.as_str())
-        })
+        .filter(|item| within(item, document))
         .map(|item| original_range(&document.content, item));
     covers(
         target,
@@ -562,6 +550,15 @@ fn coverage(
         short_evidence_chars,
         min_coverage,
     )
+}
+
+/// Whether a search result is an excerpt of `document`, in its version.
+fn within(item: &ConfigValue, document: &Document) -> bool {
+    let source = item.get("source");
+    let field = |name: &str| source.and_then(|source| string_field(source, name));
+    field("objectId") == Some(document.object_id.as_str())
+        && field("sourceId") == Some(document.source_id.as_str())
+        && field("version") == Some(document.version.as_str())
 }
 
 /// The share of a question's character pairs that the quotes of its evidence hold
@@ -937,6 +934,68 @@ struct Match {
     reason: Option<ConfigValue>,
     document: Option<Document>,
     key: Option<String>,
+    /// Evidence without a quote: the whole document (docs/eval.md 12.2).
+    whole: bool,
+}
+
+impl Match {
+    /// Whether `results` reach the evidence: cover enough of its range, or, for a whole
+    /// document, hold any excerpt of it.
+    fn reached(&self, results: &[&ConfigValue], recall: &ConfigValue) -> bool {
+        match (self.range, &self.document) {
+            (_, Some(document)) if self.whole => results.iter().any(|item| within(item, document)),
+            (Some(range), Some(document)) => covered(range, results, document, recall),
+            _ => false,
+        }
+    }
+
+    /// Whether `results` hold any of the evidence, even too little to count.
+    fn touched(&self, results: &[&ConfigValue]) -> bool {
+        match (self.range, &self.document) {
+            (_, Some(document)) if self.whole => results.iter().any(|item| within(item, document)),
+            (Some(range), Some(document)) => touched(range, results, document),
+            _ => false,
+        }
+    }
+
+    /// A document cutoff counts unique documents, a quote cutoff counts chunks.
+    fn reached_at(&self, ranked: &[&ConfigValue], k: usize, recall: &ConfigValue) -> bool {
+        if self.whole {
+            self.rank(ranked, recall).is_some_and(|rank| rank <= k)
+        } else {
+            self.reached(&ranked[..k.min(ranked.len())], recall)
+        }
+    }
+
+    /// The rank of the evidence among `results`, from one. A whole document is ranked among
+    /// documents: a later excerpt of a document that came before does not count, as JMTEB ranks.
+    fn rank(&self, results: &[&ConfigValue], recall: &ConfigValue) -> Option<usize> {
+        match (self.range, &self.document) {
+            (_, Some(document)) if self.whole => document_rank(results, document),
+            (Some(range), Some(document)) => rank_in(range, results, document, recall),
+            _ => None,
+        }
+    }
+}
+
+/// The rank of the first excerpt of `document` among the distinct documents of `results`.
+fn document_rank(results: &[&ConfigValue], document: &Document) -> Option<usize> {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    for item in results {
+        let source = item.get("source");
+        let field = |name: &str| source.and_then(|source| string_field(source, name));
+        let key = (
+            field("sourceId").unwrap_or_default(),
+            field("objectId").unwrap_or_default(),
+        );
+        if !seen.contains(&key) {
+            seen.push(key);
+        }
+        if within(item, document) {
+            return Some(seen.len());
+        }
+    }
+    None
 }
 
 fn range_of(position: &ConfigValue) -> Option<(f64, f64)> {
@@ -1024,9 +1083,20 @@ pub fn evaluate(
                     reason: Some(text("source_missing")),
                     document: None,
                     key: None,
+                    whole: false,
                 });
                 continue;
             };
+            if evidence.get("quote").is_none() {
+                matches.push(Match {
+                    range: Some((0.0, document.content.len() as f64)),
+                    reason: None,
+                    document: Some(document),
+                    key: None,
+                    whole: true,
+                });
+                continue;
+            }
             let key = position_key(evidence, &document);
             let previous = saved(&connection, "evidence_overrides", &key)
                 .and_then(|found| match found {
@@ -1063,6 +1133,7 @@ pub fn evaluate(
                 reason: matched.get("reason").cloned(),
                 document: Some(document),
                 key: Some(key),
+                whole: false,
             });
         }
         let results = items(outcome.output.get("results"));
@@ -1073,23 +1144,13 @@ pub fn evaluate(
         let context: Vec<&ConfigValue> = outcome.context.iter().collect();
         let mut recovered: Vec<(String, Vec<bool>)> = Vec::new();
         for value in &at {
-            let hits: &[&ConfigValue] = match value {
-                ConfigValue::String(name) if name == "context" => &context,
-                value => {
-                    let count = number(Some(value));
-                    let count = if count.is_nan() || count <= 0.0 {
-                        0
-                    } else {
-                        (count as usize).min(ranked.len())
-                    };
-                    &ranked[..count]
-                }
-            };
             let flags = matches
                 .iter()
-                .map(|matched| match (matched.range, &matched.document) {
-                    (Some(range), Some(document)) => covered(range, hits, document, &recall),
-                    _ => false,
+                .map(|matched| match value {
+                    ConfigValue::String(name) if name == "context" => {
+                        matched.reached(&context, &recall)
+                    }
+                    value => matched.reached_at(&ranked, number(Some(value)) as usize, &recall),
                 })
                 .collect();
             let name = recall_name(value);
@@ -1170,10 +1231,10 @@ pub fn evaluate(
                             matched.key.as_deref().map(text),
                         );
                         assign(&mut entries, "reason", matched.reason.clone());
-                        if let (Some(range), Some(document)) = (matched.range, &matched.document) {
+                        if matched.range.is_some() && matched.document.is_some() {
                             let in_results = match &known_ranked {
                                 Some(flags) => flags[index],
-                                None => covered(range, &ranked, document, &recall),
+                                None => matched.reached(&ranked, &recall),
                             };
                             entries.push(("in_results".into(), ConfigValue::Bool(in_results)));
                         }
@@ -1815,5 +1876,47 @@ mod tests {
         // An offset inside a character counts the characters that start in the range.
         assert_eq!(chars_between(content, 1, 9), 2);
         assert_eq!(chars_between(content, 9, 100), 2);
+    }
+
+    fn result(object_id: &str) -> ConfigValue {
+        object(vec![(
+            "source",
+            object(vec![
+                ("sourceId", text("docs")),
+                ("objectId", text(object_id)),
+                ("version", text("v1")),
+            ]),
+        )])
+    }
+
+    /// A whole document is reached by any excerpt of it, and ranked among documents: A#1, A#2,
+    /// B#1 puts B second (docs/eval.md 12.2).
+    #[test]
+    fn ranks_a_whole_document_among_documents() {
+        let whole = Match {
+            range: Some((0.0, 4.0)),
+            reason: None,
+            document: Some(Document {
+                content: "body".into(),
+                source_id: "docs".into(),
+                object_id: "b.txt".into(),
+                version: "v1".into(),
+                url: String::new(),
+                locations: Vec::new(),
+                locations_json: ConfigValue::Null,
+            }),
+            key: None,
+            whole: true,
+        };
+        let (a, b, c) = (result("a.txt"), result("b.txt"), result("c.txt"));
+        let recall = ConfigValue::Null;
+        assert_eq!(whole.rank(&[&a, &a, &b, &c], &recall), Some(2));
+        assert!(!whole.reached_at(&[&a, &a, &b, &c], 1, &recall));
+        assert!(whole.reached_at(&[&a, &a, &b, &c], 2, &recall));
+        assert!(whole.reached(&[&a, &b], &recall));
+        assert!(!whole.reached(&[&a, &c], &recall));
+        assert_eq!(whole.rank(&[&a, &c], &recall), None);
+        let scores = rank_scores(&[Some(2)], &[10]);
+        assert_eq!(score(&scores, "mrr@10"), 0.5);
     }
 }

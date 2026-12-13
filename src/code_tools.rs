@@ -667,6 +667,8 @@ const LIGHT_WORDS: [&str; 24] = [
 
 /// A code search: `knowledge.search` of a project with outlines (docs/code.md 5.4).
 pub(crate) struct SearchRequest {
+    pub focus_code: bool,
+    pub code_ranges: usize,
     pub query: String,
     pub path: String,
     /// The files to search, or `None` for all of them.
@@ -703,6 +705,8 @@ impl SearchRequest {
                 .collect()
         });
         Ok(Self {
+            focus_code: false,
+            code_ranges: 0,
             query,
             path,
             files,
@@ -722,7 +726,7 @@ struct Place {
 }
 
 /// The words of a query to look for in the lines of a place, in lower case.
-fn query_words(query: &str) -> Vec<String> {
+pub(crate) fn query_words(query: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for word in query
         .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -741,6 +745,7 @@ fn scored_lines<'a>(
     content: &'a str,
     found: [u32; 2],
     words: &[String],
+    focus: bool,
 ) -> Vec<(usize, u32, &'a str)> {
     let mut scored: Vec<(usize, u32, &str)> = content
         .lines()
@@ -753,7 +758,22 @@ fn scored_lines<'a>(
                 .iter()
                 .filter(|word| lower.contains(word.as_str()))
                 .count();
-            (hits > 0).then_some((hits, number, line))
+            if hits == 0 {
+                return None;
+            }
+            // Prefer complete identifiers to substrings, without counting repeats.
+            let exact = if focus {
+                let tokens: std::collections::HashSet<_> = lower
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .collect();
+                words
+                    .iter()
+                    .filter(|word| tokens.contains(word.as_str()))
+                    .count()
+            } else {
+                0
+            };
+            Some((hits + exact, number, line))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -761,10 +781,37 @@ fn scored_lines<'a>(
 }
 
 /// The lines of `found` with the most words of the query, at most `MATCHED_LINES`, in order.
-fn matched_lines(content: &str, found: [u32; 2], words: &[String]) -> Vec<(u32, String)> {
-    let mut scored = scored_lines(content, found, words);
+fn matched_lines(
+    content: &str,
+    found: [u32; 2],
+    words: &[String],
+    focus: bool,
+) -> Vec<(u32, String)> {
+    let mut scored = scored_lines(content, found, words, focus);
+    // In the same definition, prefer a second line adding a new query term.
+    if focus && scored.len() > 2 {
+        let (_, anchor, line) = scored[0];
+        let lower = line.to_lowercase();
+        let missing: Vec<_> = words
+            .iter()
+            .filter(|w| !lower.contains(w.as_str()))
+            .collect();
+        scored[1..].sort_by_cached_key(|(score, n, line)| {
+            let lower = line.to_lowercase();
+            let extra = missing
+                .iter()
+                .filter(|w| lower.contains(w.as_str()))
+                .count();
+            (
+                std::cmp::Reverse((*score + 2 * extra, extra)),
+                n.abs_diff(anchor),
+            )
+        });
+    }
     scored.truncate(MATCHED_LINES);
-    scored.sort_by_key(|(_, number, _)| *number);
+    if !focus {
+        scored.sort_by_key(|(_, number, _)| *number);
+    }
     scored
         .into_iter()
         .map(|(_, number, line)| {
@@ -778,6 +825,65 @@ fn matched_lines(content: &str, found: [u32; 2], words: &[String]) -> Vec<(u32, 
             (number, shown)
         })
         .collect()
+}
+
+/// Greedily cover separate sites. Avoid presenting the space between them as evidence.
+pub(crate) fn sites(
+    content: &str,
+    bounds: [u32; 2],
+    words: &[String],
+    limit: usize,
+    radius: u32,
+) -> Vec<[u32; 2]> {
+    let mut selected = Vec::<[u32; 2]>::new();
+    let last = bounds[1].min(content.lines().count() as u32);
+    for (_, line, _) in scored_lines(content, bounds, words, true) {
+        let span = [
+            line.saturating_sub(radius).max(bounds[0]).max(1),
+            line.saturating_add(radius).min(last),
+        ];
+        if selected.iter().any(|s| s[0] <= span[1] && span[0] <= s[1]) {
+            continue;
+        }
+        selected.push(span);
+        if selected.len() == limit {
+            break;
+        }
+    }
+    selected
+}
+
+fn site_kind(line: &str, words: &[String]) -> &'static str {
+    let lower = line.to_lowercase();
+    let mut tokens = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|s| !s.is_empty());
+    if tokens.any(|s| {
+        matches!(
+            s,
+            "fn" | "function"
+                | "def"
+                | "class"
+                | "struct"
+                | "interface"
+                | "func"
+                | "trait"
+                | "enum"
+        )
+    }) {
+        "definition"
+    } else if lower.match_indices('(').any(|(i, _)| {
+        let id = lower[..i]
+            .trim_end()
+            .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or_default();
+        words.iter().any(|w| w == id)
+    }) {
+        "call?"
+    } else {
+        "reference?"
+    }
 }
 
 /// The text of a code search: the places found, by file, best first (docs/code.md 5.4).
@@ -822,7 +928,7 @@ pub(crate) fn places(view: &View, request: &SearchRequest, found: &Value) -> Str
         };
         let file = &view.files[at];
         // The definition around the line that matches best, since a chunk may hold several.
-        let best = scored_lines(&file.content, [start, end], &words)
+        let best = scored_lines(&file.content, [start, end], &words, request.focus_code)
             .first()
             .map_or(start, |(_, number, _)| *number);
         let (label, lines) = match view
@@ -894,7 +1000,39 @@ pub(crate) fn places(view: &View, request: &SearchRequest, found: &Value) -> Str
                     lines_label(place.lines)
                 ));
             }
-            for (number, line) in matched_lines(&file.content, place.found, &words) {
+            if request.code_ranges > 0 {
+                let spans = sites(&file.content, place.lines, &words, request.code_ranges, 1);
+                if !spans.is_empty() {
+                    for span in spans {
+                        let n = scored_lines(&file.content, span, &words, true)[0].1;
+                        let text = file.content.lines().nth(n as usize - 1).unwrap_or_default();
+                        out.push_str(&format!(
+                            "      {} #{}\n",
+                            site_kind(text, &words),
+                            lines_label(span)
+                        ));
+                        for (i, line) in file
+                            .content
+                            .lines()
+                            .enumerate()
+                            .take(span[1] as usize)
+                            .skip(span[0] as usize - 1)
+                        {
+                            let excerpt: String = line.chars().take(MATCHED_CHARS).collect();
+                            let cut = if excerpt.len() < line.len() {
+                                "…"
+                            } else {
+                                ""
+                            };
+                            out.push_str(&format!("        {}| {excerpt}{cut}\n", i + 1));
+                        }
+                    }
+                    continue;
+                }
+            }
+            for (number, line) in
+                matched_lines(&file.content, place.found, &words, request.focus_code)
+            {
                 out.push_str(&format!("        {number}| {line}\n"));
             }
         }
@@ -933,6 +1071,32 @@ pub(crate) fn grep_schema() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separate_sites_have_bounded_numbered_ranges() {
+        let words = query_words("pump");
+        assert_eq!(
+            sites("pump\npump\nx\nx\npump()", [1, 99], &words, 3, 1),
+            vec![[1, 2], [4, 5]]
+        );
+        assert_eq!(site_kind("fn pump()", &words), "definition");
+        assert_eq!(site_kind("obj.pump ()", &words), "call?");
+        assert_eq!(site_kind("mypump()", &words), "reference?");
+    }
+
+    #[test]
+    fn focused_lines_keep_scope_and_show_distinct_identifiers() {
+        let text = "repump();\npump();\npump();\nvalve();\npump(valve);";
+        let words = query_words("pump valve");
+        let lines = |focus| {
+            matched_lines(text, [1, 4], &words, focus)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(false), [1, 2]);
+        assert_eq!(lines(true), [2, 4]);
+    }
 
     fn view() -> View {
         let pump = "pub struct Pump;\n\nimpl Pump {\n    /// Checks it.\n    pub fn check(&self) -> bool {\n        true\n    }\n}\n";

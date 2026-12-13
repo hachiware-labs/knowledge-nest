@@ -1,3 +1,6 @@
+#[cfg(any(feature = "node", test))]
+pub(crate) mod bm25f;
+
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Bound::Included;
 use std::path::Path;
@@ -38,6 +41,7 @@ pub(crate) struct KeywordOptions<'a> {
     pub japanese: bool,
     /// Identifiers whole and in parts, other text with Lindera (`tokenizer: code`).
     pub code: bool,
+    pub canonicalize: Option<&'a str>,
     pub user_dictionary: Option<&'a Path>,
 }
 
@@ -173,7 +177,10 @@ pub(crate) struct KeywordIndex {
     body_terms: Field,
     evidence: Field,
     content: Field,
+    canonicalizer: Option<crate::canonical::Canonicalizer>,
     tokenizer: KeywordTokenizer,
+    #[cfg(any(feature = "node", test))]
+    stats: std::sync::Mutex<Option<(String, bm25f::Stats)>>,
 }
 
 impl KeywordIndex {
@@ -220,6 +227,11 @@ impl KeywordIndex {
         options: KeywordOptions<'_>,
         cancel: &Cancellation,
     ) -> Result<Self> {
+        let canonicalizer = options
+            .canonicalize
+            .map(crate::canonical::Canonicalizer::parse)
+            .transpose()
+            .map_err(Error::Invalid)?;
         let tokenizer = KeywordTokenizer::open(options)?;
         let mut schema = Schema::builder();
         let terms = TextOptions::default().set_indexing_options(
@@ -272,8 +284,17 @@ impl KeywordIndex {
             body_terms,
             evidence,
             content,
+            canonicalizer,
             tokenizer,
+            #[cfg(any(feature = "node", test))]
+            stats: Default::default(),
         })
+    }
+
+    pub(crate) fn canonicalize<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        self.canonicalizer
+            .as_ref()
+            .map_or(std::borrow::Cow::Borrowed(text), |rules| rules.apply(text))
     }
 
     pub fn replace_source(
@@ -428,8 +449,8 @@ impl KeywordIndex {
                 self.object_key => key.as_str(),
                 self.object_key => MEMBERSHIP_MARKER,
                 self.title => title.as_str(),
-                self.title_terms => self.tokenizer.indexed_terms(&title)?,
-                self.body_terms => self.tokenizer.indexed_terms(text)?,
+                self.title_terms => self.tokenizer.indexed_terms(&self.canonicalize(&title))?,
+                self.body_terms => self.tokenizer.indexed_terms(&self.canonicalize(text))?,
                 self.evidence => encode(&Evidence { byte_range, ..object.evidence(range) })?,
             ))?;
             units += 1;
@@ -477,6 +498,63 @@ pub(crate) struct KeywordSnapshot<'a> {
 }
 
 impl KeywordSnapshot<'_> {
+    /// The actual indexed chunks, excluding the full-document record sharing the membership key.
+    #[cfg(any(feature = "node", test))]
+    pub(crate) fn file_chunks(
+        &self,
+        source: &str,
+        path: &str,
+        cancel: &Cancellation,
+    ) -> Result<Vec<(String, Evidence)>> {
+        let query = exact(self.index.object_key, &membership_key(source, path));
+        let mut chunks = Vec::new();
+        visit_documents(&self.searcher, &query, cancel, |document| {
+            if let Some(title) = document
+                .get_first(self.index.title)
+                .and_then(|v| v.as_str())
+            {
+                chunks.push((title.to_owned(), self.index.evidence(&document)?));
+            }
+            Ok(())
+        })?;
+        Ok(chunks)
+    }
+
+    /// Stream each primary document exactly once, independently of search ranking.
+    #[cfg(all(feature = "node", not(test)))]
+    pub(crate) fn visit_corpus(
+        &self,
+        cancel: &Cancellation,
+        mut visit: impl FnMut(&str),
+    ) -> Result<()> {
+        let query = primary_documents(self.index.object_key)?;
+        visit_documents(&self.searcher, &query, cancel, |document| {
+            visit(stored(&document, self.index.content)?);
+            Ok(())
+        })
+    }
+
+    /// Bound model input before loading document contents. Never consult evaluation questions.
+    #[cfg(all(feature = "node", not(test)))]
+    pub(crate) fn dictionary_samples(&self, cancel: &Cancellation) -> Result<Vec<String>> {
+        let query = primary_documents(self.index.object_key)?;
+        let hits = self
+            .searcher
+            .search(&query, &TopDocs::with_limit(12).order_by_score())?;
+        let mut samples = Vec::new();
+        for (_, address) in hits {
+            cancel.check()?;
+            let document: TantivyDocument = self.searcher.doc(address)?;
+            samples.push(
+                stored(&document, self.index.content)?
+                    .chars()
+                    .take(1000)
+                    .collect(),
+            );
+        }
+        Ok(samples)
+    }
+
     pub fn documents(&self, cancel: &Cancellation) -> Result<Vec<ReadOutcome>> {
         let query = primary_documents(self.index.object_key)?;
         let mut documents = Vec::new();
@@ -596,6 +674,11 @@ impl KeywordSnapshot<'_> {
         mut visit: impl FnMut(SearchHit),
     ) -> Result<usize> {
         cancel.check()?;
+        if input.len() > 4096 {
+            return Err(Error::Invalid("Query must be at most 4096 UTF-8 bytes"));
+        }
+        let normalized = self.index.canonicalize(input);
+        let input = normalized.as_ref();
         let japanese_terms;
         let code_words;
         let mut light;
@@ -758,6 +841,15 @@ impl KeywordSnapshot<'_> {
         if long == LongQuery::Refuse || !over {
             return Ok(words);
         }
+        self.rarest(words, MAX_QUERY_TERMS, cancel)
+    }
+
+    fn rarest<'a>(
+        &self,
+        words: Vec<(&'a str, bool)>,
+        limit: usize,
+        cancel: &Cancellation,
+    ) -> Result<Vec<(&'a str, bool)>> {
         let mut counted = Vec::with_capacity(words.len());
         for (position, (word, cjk)) in words.into_iter().enumerate() {
             cancel.check()?;
@@ -770,15 +862,61 @@ impl KeywordSnapshot<'_> {
                 counted.push((chunks, position, word, cjk));
             }
         }
-        if counted.len() > MAX_QUERY_TERMS {
+        if counted.len() > limit {
             counted.sort_unstable_by_key(|&(chunks, position, ..)| (chunks, position));
-            counted.truncate(MAX_QUERY_TERMS);
+            counted.truncate(limit);
             counted.sort_unstable_by_key(|&(_, position, ..)| position);
         }
         Ok(counted
             .into_iter()
             .map(|(_, _, word, cjk)| (word, cjk))
             .collect())
+    }
+
+    /// Use the index tokenizer, omit grammatical light words and keep the
+    /// most selective terms in their original order.
+    #[cfg(any(feature = "node", test))]
+    pub(crate) fn focused_query(
+        &self,
+        input: &str,
+        limit: usize,
+        cancel: &Cancellation,
+    ) -> Result<String> {
+        let normalized = self.index.canonicalize(input);
+        let input = normalized.as_ref();
+        validate_query_input(input)?;
+        let japanese;
+        let code;
+        let mut seen = HashSet::new();
+        let words = match &self.index.tokenizer {
+            KeywordTokenizer::Japanese(tokenizer) => {
+                let light;
+                (japanese, light) = tokenizer.query_terms(input)?;
+                japanese
+                    .iter()
+                    .filter(|word| {
+                        *word != GAP && !light.contains(*word) && seen.insert(word.to_string())
+                    })
+                    .map(|word| (word.as_str(), false))
+                    .collect()
+            }
+            KeywordTokenizer::Code(tokenizer) => {
+                code = code_query_words(input, tokenizer)?;
+                code.iter()
+                    .filter(|(word, _)| seen.insert(word.to_lowercase()))
+                    .map(|(word, cjk)| (word.as_str(), *cjk))
+                    .collect()
+            }
+            _ => word_groups(input)
+                .filter(|(word, _)| seen.insert(word.to_lowercase()))
+                .collect(),
+        };
+        Ok(self
+            .rarest(words, limit, cancel)?
+            .into_iter()
+            .map(|(word, _)| word)
+            .collect::<Vec<_>>()
+            .join(" "))
     }
 
     fn japanese_query(
@@ -1331,7 +1469,7 @@ fn code_query(field: Field, word: &str, cjk: bool) -> Box<dyn Query> {
 
 /// The parts of an identifier, lowercased: split at `_`, where an upper-case letter starts a word,
 /// and between letters and digits. `getUserName` → get, user, name; `HTTPServer` → http, server.
-fn identifier_parts(word: &str) -> Vec<String> {
+pub(crate) fn identifier_parts(word: &str) -> Vec<String> {
     let chars: Vec<char> = word.chars().collect();
     let mut parts = Vec::new();
     let mut part = String::new();
